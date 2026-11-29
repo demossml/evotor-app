@@ -11,6 +11,8 @@ import ru.evotor.framework.inventory.InventoryApi
 import ru.evotor.framework.inventory.ProductItem
 import ru.evotor.framework.navigation.NavigationApi
 import ru.evotor.framework.receipt.Position
+import ru.evotor.framework.receipt.Receipt
+import ru.evotor.framework.receipt.ReceiptApi
 import ru.sixthcup.evotor.data.CardSession
 import ru.sixthcup.evotor.data.Cart
 import ru.sixthcup.evotor.data.CheckoutChoice
@@ -226,6 +228,18 @@ object SellLauncher {
             // до открытия чека — PrintExtra срабатывает уже после оплаты.
             ChoicePrintStore.save(activity, ChoicePrint.entriesFrom(lines))
 
+            // Гонка «проверка в sendReceipt → открытие чека»: между ними до 1.5 с ожидания номера
+            // очереди. Если черновик появился за это время, команда дополнит его — фиксируем в лог.
+            val raceReceipt = try {
+                ReceiptApi.getReceipt(activity, Receipt.Type.SELL)
+            } catch (_: Throwable) {
+                null
+            }
+            if (raceReceipt != null && raceReceipt.getPositions().isNotEmpty()) {
+                Log.w("SellLauncher", "receipt_race_detected positions=${raceReceipt.getPositions().size}")
+            } else if (raceReceipt != null) {
+                Log.i("SellLauncher", "receipt_race_empty_draft positions=0")
+            }
             OpenSellReceiptCommand(positionAdds, setExtra).process(
                 activity,
                 IntegrationManagerCallback { future ->

@@ -23,5 +23,14 @@ object PendingPayment {
         return true
     }
 
+    /** Момент открытия чека на оплату (0 — состояния нет или устарело). */
+    fun startedAt(ctx: Context): Long {
+        val p = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE)
+        val at = p.getLong(KEY_AT, 0L)
+        if (at == 0L) return 0L
+        if (System.currentTimeMillis() - at > TTL_MS) return 0L
+        return at
+    }
+
     fun clear(ctx: Context) { ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit().clear().apply() }
 }

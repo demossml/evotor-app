@@ -195,11 +195,11 @@ object PreorderPull {
                 append("Добавлено ${plan.added} поз. Сумма по кассе: ${rub(plan.totalRub)} ₽")
             // Повторное «В чек»: состав уже в корзине, это не ошибка.
             plan.alreadyPresent.isNotEmpty() ->
-                append("Позиции уже в чеке: ${plan.alreadyPresent.joinToString(", ")}")
+                append("Позиции уже в корзине: ${plan.alreadyPresent.joinToString(", ")}")
             else -> append("Ни одна позиция не добавлена")
         }
         if (plan.hasAnything && plan.alreadyPresent.isNotEmpty()) {
-            append(". Уже в чеке: ${plan.alreadyPresent.joinToString(", ")}")
+            append(". Уже в корзине: ${plan.alreadyPresent.joinToString(", ")}")
         }
         if (plan.receiptModifiers.isNotEmpty()) {
             append(". Опции: ${groupedModifiers(plan.receiptModifiers)}")

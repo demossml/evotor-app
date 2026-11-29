@@ -94,7 +94,7 @@ class PreorderPullTest {
         assertFalse(second.hasAnything)
         // Повтор — не «ничего не добавлено»: позиция уже в корзине, кассир должен это видеть.
         assertEquals(listOf("Капучино 250 мл"), second.alreadyPresent)
-        assertTrue(PreorderPull.notice(second).contains("уже в чеке"))
+        assertTrue(PreorderPull.notice(second).contains("уже в корзине"))
         assertFalse(PreorderPull.notice(second).contains("Ни одна позиция не добавлена"))
     }
 
@@ -111,7 +111,7 @@ class PreorderPullTest {
         assertEquals(listOf("Капучино 250 мл"), second.alreadyPresent)
         val text = PreorderPull.notice(second)
         assertTrue(text.startsWith("Добавлено 1 поз."))
-        assertTrue(text.contains("Уже в чеке: Капучино 250 мл"))
+        assertTrue(text.contains("Уже в корзине: Капучино 250 мл"))
     }
 
     @Test

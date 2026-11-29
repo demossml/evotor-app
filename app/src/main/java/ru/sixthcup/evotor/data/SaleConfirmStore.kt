@@ -12,20 +12,36 @@ import android.content.Context
 object SaleConfirmStore {
     private const val PREF = "sixthcup_sale_confirm"
     private const val KEY_AT = "at"
+    private const val KEY_PRINTED_AT = "printed_at"
     private const val KEY_PREORDER = "preorder"
     private const val TTL_MS = 30 * 60 * 1000L
 
     /** Печать под текущую продажу: запоминаем, какой предзаказ был в чеке (может быть null). */
     fun markPrinted(ctx: Context, preorderId: String?) {
         val editor = ctx.applicationContext.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit()
+        val now = System.currentTimeMillis()
         if (preorderId.isNullOrBlank()) {
             // Продажа без предзаказа стирает прошлый маркер, чтобы он не «прилип» к следующей.
-            editor.clear().apply()
+            // Общую отметку печати пишем всегда: по ней onResume отличает оплату от отмены.
+            editor.clear().putLong(KEY_PRINTED_AT, now).apply()
             return
         }
         editor.putString(KEY_PREORDER, preorderId)
-            .putLong(KEY_AT, System.currentTimeMillis())
+            .putLong(KEY_AT, now)
+            .putLong(KEY_PRINTED_AT, now)
             .apply()
+    }
+
+    /**
+     * Момент последней печати чека продажи (0 — печати не было/устарела).
+     * Нужен, чтобы отличить «чек оплачен и напечатан» от «черновик просто закрыли».
+     */
+    fun printedAt(ctx: Context, nowMs: Long = System.currentTimeMillis()): Long {
+        val p = ctx.applicationContext.getSharedPreferences(PREF, Context.MODE_PRIVATE)
+        val at = p.getLong(KEY_PRINTED_AT, 0L)
+        if (at == 0L) return 0L
+        if (nowMs - at > TTL_MS) return 0L
+        return at
     }
 
     fun printedFor(ctx: Context, preorderId: String, nowMs: Long = System.currentTimeMillis()): Boolean {

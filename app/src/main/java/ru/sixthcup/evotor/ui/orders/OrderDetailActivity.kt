@@ -325,7 +325,7 @@ class OrderDetailActivity : AppCompatActivity() {
                     // Сессия нужна и для повторного «В чек»: состав берём из заказа.
                     PreorderPuller.commit(prepared)
                     AlertDialog.Builder(this)
-                        .setTitle("Позиции уже в чеке")
+                        .setTitle("Позиции уже в корзине")
                         .setMessage(
                             PreorderPull.notice(plan) +
                                 "\n\nПозиции уже в корзине: «К кассе» → «В чек» в полосе корзины.",

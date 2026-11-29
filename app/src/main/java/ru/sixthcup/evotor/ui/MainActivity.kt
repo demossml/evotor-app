@@ -2143,7 +2143,7 @@ class MainActivity : AppCompatActivity() {
             .fold(BigDecimal.ZERO) { acc, l -> acc.add(l.quantity) }
         if (existing.signum() > 0) {
             body.addView(TextView(this).apply {
-                text = "В чеке уже $existing порц. Новая сохранится отдельной позицией."
+                text = "В корзине уже $existing порц. Новая сохранится отдельной позицией."
                 textSize = 10f
                 setTextColor(UiKit.MUTED)
                 setPadding(dp(9), dp(7), dp(9), dp(7))
@@ -2885,7 +2885,7 @@ class MainActivity : AppCompatActivity() {
         val id = PreorderPullSession.orderId() ?: return null
         if (Cart.all().none { it.cartKey.startsWith("pre:$id:") }) return null
         val code = PreorderPullSession.shortCode()
-        return if (code.isNullOrBlank()) "предзаказ в чеке" else "заказ $code в чеке"
+        return if (code.isNullOrBlank()) "предзаказ в корзине" else "заказ $code в корзине"
     }
 
     /** Подпись под заголовком корзины: тип заказа + маркер предзаказа. */
@@ -4627,18 +4627,26 @@ class MainActivity : AppCompatActivity() {
             safeRender()
             return
         }
-        // В POS уже открыт чек продажи: второй не откроется, дадим понятную инструкцию.
+        // В POS может остаться открытый черновик чека продажи. Пустой черновик — не повод
+        // блокировать продажу: это был тупик «позиции уже в чеке, а чек пуст».
+        // Команда OpenSellReceiptCommand принимает список изменений и дополняет открытый чек.
         val openSell = try {
             ReceiptApi.getReceipt(this, Receipt.Type.SELL)
         } catch (t: Throwable) {
             Log.w(TAG, "open_receipt_check_failed", t)
             null
         }
-        if (openSell != null) {
-            notice = "В Эвоторе уже открыт чек продажи. Закройте его и повторите."
+        val openPositions = openSell?.getPositions()?.size ?: 0
+        if (openSell != null && openPositions > 0) {
+            Log.w(TAG, "receipt_precheck blocked reason=open_receipt_filled positions=$openPositions")
+            notice = "В Эвоторе уже открыт чек с позициями. Закройте его и повторите."
             noticeKind = Kind.WARN
             safeRender()
             return
+        }
+        if (openSell != null) {
+            // Пустой черновик: отправляем позиции — чек будет дополнен, а не потерян.
+            Log.i(TAG, "receipt_precheck empty_draft=true positions=0")
         }
         val issues = ReceiptValidator.validate(Cart.all(), products) { line ->
             // Строка напитка, у которого активна схема выбора, обязана нести выбор.
@@ -6327,8 +6335,26 @@ class MainActivity : AppCompatActivity() {
             } catch (_: Throwable) {
                 null
             }
-            when (sellOpen) {
-                false -> {
+            // Печать — единственный доступный APK признак состоявшейся продажи: отменённый
+            // или аннулированный чек не печатается, поэтому PrintExtra для него не срабатывает.
+            val printedAt = SaleConfirmStore.printedAt(this)
+            val salePrinted = printedAt > 0L && printedAt >= PendingPayment.startedAt(this) - 1_000L
+            when {
+                sellOpen == true -> {
+                    // Чек продажи ещё открыт — оплата отменена/не завершена, корзину оставляем.
+                    cancelPendingOrder()
+                    CheckoutChoice.clear(this)
+                    PendingPayment.clear(this)
+                    screen = Screen.ORDER
+                    safeRender()
+                }
+                sellOpen == null -> {
+                    // Не удалось проверить — не теряем корзину, уходим в заказ. PENDING снимет TTL.
+                    PendingPayment.clear(this)
+                    screen = Screen.ORDER
+                    safeRender()
+                }
+                salePrinted -> {
                     // Чек закрыт (оплата завершена или чек аннулирован после оплаты) → очередь, корзина чистая.
                     // Предзаказ, подтянутый в этот чек, помечаем оплаченным — один раз на успешную продажу.
                     val pulledOrder = PreorderPullSession.orderId()
@@ -6377,17 +6403,17 @@ class MainActivity : AppCompatActivity() {
                     refreshCardAsync()
                     safeRender()
                 }
-                true -> {
-                    // Чек продажи ещё открыт — оплата отменена/не завершена, корзину оставляем.
-                    cancelPendingOrder()
-                    CheckoutChoice.clear(this)
+                else -> {
+                    // Черновик исчез, но сигнала печати нет: это могла быть отмена/сброс чека в POS,
+                    // а не оплата. Корзину НЕ чистим и заказ НЕ подтверждаем — иначе продажа «теряется».
+                    Log.w(
+                        TAG,
+                        "pending_resolve sellOpen=false cartLines=${Cart.count()} reason=no_print_signal",
+                    )
                     PendingPayment.clear(this)
-                    screen = Screen.ORDER
-                    safeRender()
-                }
-                null -> {
-                    // Не удалось проверить — не теряем корзину, уходим в заказ. PENDING снимет TTL.
-                    PendingPayment.clear(this)
+                    notice = "Чек не подтверждён: в Эвоторе он закрыт без печати. " +
+                        "Позиции сохранены — проверьте чек и повторите «В чек»."
+                    noticeKind = Kind.WARN
                     screen = Screen.ORDER
                     safeRender()
                 }
