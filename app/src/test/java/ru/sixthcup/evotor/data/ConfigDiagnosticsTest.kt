@@ -161,8 +161,15 @@ class ProductConfigAppliesToTest {
     }
 
     @Test
-    fun `config without schemes never blocks the catalog path`() {
+    fun `config without schemes applies by product id and never blocks`() {
+        // Объёмы не привязаны к Эвотору (configErrors: links), схем нет вообще.
+        // Раньше такая конфигурация отвергалась → «Нет схемы с сервера» на позициях,
+        // у которых схем и не должно быть (фикс 194).
         val unlinked = vol.copy(evotorUuid = null)
-        assertTrue(!ProductConfigGuard.appliesTo(cfg(listOf(unlinked), null), setOf("VOL-250"), 501))
+        val c = cfg(listOf(unlinked), null)
+        assertTrue(ProductConfigGuard.appliesTo(c, setOf("VOL-250"), 501))
+        assertTrue(
+            ProductConfigGuard.blockers(c, VolumeRef(evotorUuid = "VOL-250"), needsConfig = true).isEmpty(),
+        )
     }
 }

@@ -50,9 +50,10 @@ object ProductConfigGuard {
      *
      * Вариант 1 — объём карточки найден среди `volumes` (обычный случай).
      * Вариант 2 — конфигурация запрошена именно для этого товара (`productId` совпал),
-     * но backend не связал объёмы с `evotorUuid`. Тогда схемы не применяем, однако продавать
-     * вслепую нельзя: [blockers] скажет «Объём не опознан», если схемы вообще есть.
-     * Конфигурация без схем (только объёмы) продажу не ограничивает.
+     * но backend не связал объёмы с `evotorUuid`. Тогда схемы не применяем к объёму,
+     * однако продавать вслепую нельзя: [blockers] скажет «Объём не опознан», если схемы
+     * вообще есть. Конфигурация без схем (только объёмы) продажу не ограничивает —
+     * поэтому её тоже считаем применимой по одному совпадению `productId`.
      */
     fun appliesTo(cfg: ProductConfig, cardEvotorUuids: Set<String>, cardProductId: Int?): Boolean {
         // Только uuid: если по нему объём не нашёлся, решает совпадение productId ниже.
@@ -60,7 +61,9 @@ object ProductConfigGuard {
             !v.evotorUuid.isNullOrBlank() && cardEvotorUuids.any { it.equals(v.evotorUuid, ignoreCase = true) }
         }
         if (volumeHit) return true
-        if (cfg.milk == null && cfg.additions == null && cfg.choice == null) return false
+        // Ответ запрошен именно для этого товара — конфигурация про него, даже если объёмы
+        // не привязаны к Эвотору. Было: без схем возвращали false → «Нет схемы с сервера»
+        // на позициях, у которых схем и не должно быть.
         return cardProductId != null && cardProductId > 0 && cardProductId == cfg.productId
     }
 
@@ -74,6 +77,10 @@ object ProductConfigGuard {
             // Товар связан с сервером/схемами, но достоверной configuration нет — не продаём.
             return if (needsConfig) listOf(CONFIG_UNAVAILABLE) else emptyList()
         }
+        // Схем нет вообще (ни молока, ни добавок, ни выбора): объёмы без привязки к Эвотору
+        // ничего не ограничивают — продавать можно. Иначе часть позиций всегда висела на
+        // «Нет схемы с сервера» / «Объём не опознан» при пустой конфигурации.
+        if (c.milk == null && c.additions == null && c.choice == null) return emptyList()
         val pid = volumeProductId(c, ref)
         if (c.volumes.isNotEmpty() && pid == null) {
             return listOf(

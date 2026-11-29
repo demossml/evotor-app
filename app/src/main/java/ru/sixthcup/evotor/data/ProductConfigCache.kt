@@ -22,7 +22,9 @@ object ProductConfigCache {
     }
 
     fun save(ctx: Context, config: ProductConfig) {
-        if (config.volumes.isEmpty() && config.milk == null && config.additions == null && config.choice == null) return
+        // Пустую конфигурацию тоже сохраняем: ответ «схем нет» — авторитетный, и без него
+        // в офлайне такая позиция блокировалась бы «Нет схемы с сервера».
+        if (config.productId <= 0) return
         try {
             file(ctx, config.storeUuid, config.productId).writeText(toJson(config).toString())
         } catch (e: Throwable) {
@@ -43,22 +45,28 @@ object ProductConfigCache {
         now: Long = System.currentTimeMillis(),
     ): Pair<ProductConfig, Long>? = try {
         val f = file(ctx, storeUuid, productId)
-        if (!f.isFile || f.length() == 0L) null else {
+        if (!f.isFile || f.length() == 0L) {
+            Log.i(TAG, "config_cache_miss reason=no_file product=$productId")
+            null
+        } else {
             val root = JSONObject(f.readText())
             val savedAt = root.optLong("savedAt", 0L)
             // Через тот же парсер: кэш и сеть читаются одинаково (productId/storeUuid сверяются).
             val parsed = ProductConfigApi.parse(root.getJSONObject("config").toString(), productId, storeUuid).config
             when {
-                parsed == null -> null
+                parsed == null -> {
+                    Log.w(TAG, "config_cache_miss reason=parse_failed product=$productId")
+                    null
+                }
                 !isFresh(savedAt, now) -> {
-                    Log.i(TAG, "config_cache_stale product=$productId ageMs=${now - savedAt}")
+                    Log.i(TAG, "config_cache_miss reason=stale product=$productId ageMs=${now - savedAt}")
                     null
                 }
                 else -> parsed to savedAt
             }
         }
     } catch (e: Throwable) {
-        Log.w(TAG, "config_cache_load_failed product=$productId", e)
+        Log.w(TAG, "config_cache_miss reason=read_failed product=$productId", e)
         null
     }
 

@@ -1595,6 +1595,9 @@ class MainActivity : AppCompatActivity() {
                 terminalUuid = p.uuid,
             )
             Log.i(TAG, "config_cache_preloaded product=$backendId volumes=${cachedBefore.volumes.size}")
+            if (pendingConfigFor(p) == null) {
+                Log.w(TAG, "config_not_applied reason=not_matched source=cache product=$backendId")
+            }
         } else {
             // Панель отладки показывает строки 1-2 ещё до ответа сервера.
             sheetDebug = ConfigSheetDebug.State(
@@ -1681,6 +1684,13 @@ class MainActivity : AppCompatActivity() {
                         if (res.config != null) ProductConfigCache.save(this, cfg)
                         silentAddByUuid[p.uuid] = !cfg.hasChoices
                         pendingConfig = cfg
+                        if (pendingConfigFor(p) == null) {
+                            Log.w(
+                                TAG,
+                                "config_not_applied reason=no_links source=server product=$backendId " +
+                                    "volumes=${cfg.volumes.size} errors=${cfg.configErrors}",
+                            )
+                        }
                         configFetch = ConfigDiagnostics.Fetch(
                             productId = backendId,
                             storeUuid = storeUuid,
