@@ -1571,19 +1571,54 @@ class MainActivity : AppCompatActivity() {
             openProductLegacy(p, "config_skipped reason=no_product_id", allowDirectAdd = false)
             return
         }
-        // Панель отладки показывает строки 1-2 ещё до ответа сервера.
-        sheetDebug = ConfigSheetDebug.State(
-            versionName = BuildConfig.VERSION_NAME,
-            versionCode = BuildConfig.VERSION_CODE,
-            phase = ConfigSheetDebug.Phase.WAITING,
-            productId = backendId,
-            storeUuid = storeUuid,
-            requested = true,
-            terminalUuid = p.uuid,
-        )
-        // Лист, который откроется в любом случае (есть выбор объёма/опций), показываем сразу:
-        // иначе «тихо ждём» и на кассе выглядит как «ничего не происходит».
-        if (variantModel.hasChoice(p)) openProductLegacy(p, "config_loading", allowDirectAdd = false)
+        // Этап A: сначала локальный кэш конфигурации — лист строится полным без сети.
+        // Сеть остаётся фоном и лишь уточняет данные (или подтверждает, что ничего не изменилось).
+        val cachedPair = ProductConfigCache.load(this, storeUuid, backendId)
+        val cachedBefore = cachedPair?.first
+        val cachedAt = cachedPair?.second ?: 0L
+        if (cachedBefore != null) {
+            pendingConfig = cachedBefore
+            silentAddByUuid[p.uuid] = !cachedBefore.hasChoices
+            sheetDebug = ConfigSheetDebug.State(
+                versionName = BuildConfig.VERSION_NAME,
+                versionCode = BuildConfig.VERSION_CODE,
+                phase = ConfigSheetDebug.Phase.DONE,
+                productId = backendId,
+                storeUuid = storeUuid,
+                requested = true,
+                fromCache = true,
+                configPresent = true,
+                volumes = cachedBefore.volumes.size,
+                milkOptions = cachedBefore.milk?.byProductId?.values?.sumOf { it.options.size },
+                additionOptions = cachedBefore.additions?.byProductId?.values?.sumOf { it.options.size },
+                configErrors = cachedBefore.configErrors,
+                terminalUuid = p.uuid,
+            )
+            Log.i(TAG, "config_cache_preloaded product=$backendId volumes=${cachedBefore.volumes.size}")
+        } else {
+            // Панель отладки показывает строки 1-2 ещё до ответа сервера.
+            sheetDebug = ConfigSheetDebug.State(
+                versionName = BuildConfig.VERSION_NAME,
+                versionCode = BuildConfig.VERSION_CODE,
+                phase = ConfigSheetDebug.Phase.WAITING,
+                productId = backendId,
+                storeUuid = storeUuid,
+                requested = true,
+                terminalUuid = p.uuid,
+            )
+        }
+        // Лист показываем сразу (при кэше — сразу полный): иначе «тихо ждём» и на кассе
+        // выглядит как «ничего не происходит».
+        if (variantModel.hasChoice(p)) {
+            openProductLegacy(
+                p,
+                if (cachedBefore != null) "config_cache_hit" else "config_loading",
+                allowDirectAdd = false,
+            )
+        } else if (cachedBefore != null) {
+            // Кэш подтверждает отсутствие схем — можно добавить сразу, как после ответа сервера.
+            openProductLegacy(p, "config_cache_hit", allowDirectAdd = !cachedBefore.hasChoices)
+        }
         configLoadingUuid = p.uuid
         productsLoadingSheet = true
         val gen = ++configGen
@@ -1591,22 +1626,20 @@ class MainActivity : AppCompatActivity() {
             val startedAt = System.currentTimeMillis()
             val res = ProductConfigApi.fetch(backendId, storeUuid)
             val elapsed = System.currentTimeMillis() - startedAt
-            var savedAt = 0L
-            val cached = if (res.config == null) {
-                ProductConfigCache.load(this, storeUuid, backendId)?.also { savedAt = it.second }
-            } else null
+            // При ошибке сети берём то, что уже показано из кэша (второй раз с диска не читаем).
+            val cacheFallback = if (res.config == null) cachedBefore else null
             runOnUiThread {
                 if (isFinishing || isDestroyed || gen != configGen) return@runOnUiThread
                 configLoadingUuid = null
                 productsLoadingSheet = false
-                val cfg = res.config ?: cached?.first
+                val cfg = res.config ?: cacheFallback
                 val hit = cfg?.let { VolumeResolver.resolve(it, volumeRefOf(p)) }
                 sheetDebug = sheetDebug.copy(
                     phase = if (cfg != null || res.httpStatus in 200..299) ConfigSheetDebug.Phase.DONE
                     else ConfigSheetDebug.Phase.FAILED,
                     httpStatus = res.httpStatus,
                     elapsedMs = elapsed,
-                    fromCache = res.config == null && cached != null,
+                    fromCache = res.config == null && cacheFallback != null,
                     error = if (cfg == null) res.error ?: "конфигурация не получена (config=null)" else null,
                     volumes = cfg?.volumes?.size ?: 0,
                     milkOptions = cfg?.milk?.byProductId?.values?.sumOf { it.options.size },
@@ -1620,17 +1653,26 @@ class MainActivity : AppCompatActivity() {
                 // ранний refresh успевал прочитать picker прошлого листа — парадокс строк 6 vs 8.
                 val sheetOpen = sheetProductUuid == p.uuid && sheetApplyConfig != null
                 val sheetWasClosed = sheetClosedForUuid == p.uuid
-                fun deliver(why: String, allowDirectAdd: Boolean) {
+                // Лист уже показан из кэша: второй раз ничего не открываем и не добавляем.
+                val cacheHit = cachedBefore != null
+                val sameAsCached = cacheHit && cfg == cachedBefore
+                fun deliver(why: String, allowDirectAdd: Boolean, cacheOnly: Boolean = false) {
                     when {
                         // Лист уже открыт (показан до запроса): пересобираем его целиком.
                         // Патч на месте (rebind) не гарантировал секции: picker мог остаться
                         // с опциями, которых на экране не было (скрин 155: opts 2/7/10, видно только объём).
-                        sheetOpen -> {
-                            logSheetRecall(p, why)
-                            rebuildItemSheet(p)
+                        sheetOpen -> when {
+                            sameAsCached -> Log.i(TAG, "config_unchanged product=${p.uuid}")
+                            else -> {
+                                logSheetRecall(p, why)
+                                rebuildItemSheet(p)
+                            }
                         }
                         // Кассир закрыл карточку раньше, чем пришёл ответ — не всплываем повторно.
                         sheetWasClosed -> Log.i(TAG, "product_open ${p.uuid} $why sheet=closed_by_user")
+                        // Решение уже принято по кэшу (лист открыт или позиция добавлена).
+                        // Повторное openProductLegacy добавило бы вторую порцию.
+                        cacheOnly -> Log.i(TAG, "product_open ${p.uuid} $why cache_only")
                         else -> openProductLegacy(p, why, allowDirectAdd)
                     }
                 }
@@ -1648,14 +1690,15 @@ class MainActivity : AppCompatActivity() {
                             error = null,
                             fromCache = res.config == null,
                         )
-                        if (cached != null) {
+                        if (cacheFallback != null) {
                             notice = "Конфигурация с сервера недоступна — используются сохранённые данные"
                             noticeKind = Kind.WARN
-                            Log.i(TAG, "config_cache_used product=$backendId ageMs=${System.currentTimeMillis() - savedAt}")
+                            Log.i(TAG, "config_cache_used product=$backendId ageMs=${System.currentTimeMillis() - cachedAt}")
                         }
                         deliver(
                             "config_ok volumes=${cfg.volumes.size} milk=${cfg.milk != null} additions=${cfg.additions != null}",
                             allowDirectAdd = !cfg.hasChoices,
+                            cacheOnly = cacheHit,
                         )
                     }
                     res.unsupported -> {
@@ -1669,7 +1712,7 @@ class MainActivity : AppCompatActivity() {
                             error = res.error,
                             fromCache = false,
                         )
-                        deliver("config_unsupported", allowDirectAdd = false)
+                        deliver("config_unsupported", allowDirectAdd = false, cacheOnly = cacheHit)
                     }
                     res.noConfiguration -> {
                         val direct = ProductConfigPolicy.silentAddAllowed(res)
@@ -1683,7 +1726,7 @@ class MainActivity : AppCompatActivity() {
                             error = null,
                             fromCache = false,
                         )
-                        deliver("config_empty", allowDirectAdd = direct)
+                        deliver("config_empty", allowDirectAdd = direct, cacheOnly = cacheHit)
                     }
                     else -> {
                         // Достоверной конфигурации нет: не продаём «вслепую» товар, у которого схема может быть.
@@ -1702,7 +1745,7 @@ class MainActivity : AppCompatActivity() {
                             error = res.error ?: "HTTP ${res.httpStatus}",
                             fromCache = false,
                         )
-                        deliver("config_fallback_catalog", allowDirectAdd = false)
+                        deliver("config_fallback_catalog", allowDirectAdd = false, cacheOnly = cacheHit)
                     }
                 }
             }
