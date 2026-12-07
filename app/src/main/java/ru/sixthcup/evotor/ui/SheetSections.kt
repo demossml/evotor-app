@@ -34,4 +34,20 @@ object SheetSections {
         if (extraCount > 0) out.add(EXTRA)
         return out
     }
+
+    /**
+     * Секции, которые кассир реально видит для этого набора опций.
+     *
+     * «Молоко» не скрывается при наличии бесплатного «Обычного»: сервер убирает молочные
+     * товары из добавок, и схема молока — единственное место, откуда выбирается платная
+     * альтернатива (V1). Отдельный вход для тестов: до этого правила жили только в render.
+     */
+    fun forOpts(
+        variantCount: Int,
+        milk: List<OptionPicker.Opt>,
+        syrup: List<OptionPicker.Opt>,
+        sugar: List<OptionPicker.Opt>,
+        extra: List<OptionPicker.Opt>,
+        choiceCount: Int = 0,
+    ): List<String> = headers(variantCount, milk.size, syrup.size, sugar.size, extra.size, choiceCount)
 }

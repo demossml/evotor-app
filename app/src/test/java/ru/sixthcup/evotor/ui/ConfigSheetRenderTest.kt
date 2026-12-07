@@ -6,6 +6,8 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import ru.sixthcup.evotor.data.CatalogProduct
+import ru.sixthcup.evotor.data.DrinkConfig
 import ru.sixthcup.evotor.data.ProductConfigGuard
 import ru.sixthcup.evotor.data.ToppingRules
 import ru.sixthcup.evotor.net.ProductConfigApi
@@ -193,5 +195,117 @@ class ConfigSheetRenderTest {
         assertNull(ConfigOptsMapper.all(cfg.copy(volumes = cfg.volumes.map { it.copy(evotorUuid = null) }), "VOL-400", priceOf))
         val blocked = ProductConfigGuard.blockers(cfg.copy(volumes = cfg.volumes.map { it.copy(evotorUuid = null) }), "VOL-400")
         assertTrue(blocked.toString(), blocked.first().contains("не привязаны"))
+    }
+
+    // ---- Молоко V1: фикстуры владельца. Форма /configuration на проде — required + byProductId. ----
+
+    private fun milkJson(productId: Int, volumePid: Int, volumeUuid: String, milk: String, additions: String = "{}") = """
+        {"ok":true,"schemaVersion":1,"storeUuid":"$store","productId":$productId,
+         "volumes":[{"productId":$volumePid,"evotorUuid":"$volumeUuid","name":"Напиток","label":"200 мл","available":true}],
+         "milk":$milk,"additions":$additions}
+    """.trimIndent()
+
+    private fun drink(uuid: String, name: String, price: String) = CatalogProduct(
+        uuid = uuid, name = name, priceRub = BigDecimal(price), allowToSell = true,
+        recipe = null, description = null, article = null,
+    )
+
+    /** Фикстура A: капучино — бесплатное «Обычное» + платная альтернатива. */
+    private val cappuccinoMilk = """
+        {"required":true,"byProductId":{"4":{"schemeId":1,"options":[
+          {"id":7,"label":"Обычное молоко","isDefault":true,"isFree":true,"sendToReceipt":false,"available":true},
+          {"id":8,"productId":63,"label":"Кокосовое молоко","evotorUuid":"MILK-COCONUT","isDefault":false,"isFree":false,"sendToReceipt":true,"available":true}
+        ]}}}
+    """.trimIndent()
+
+    @Test
+    fun `fixture A - cappuccino keeps the milk section and free milk stays out of the receipt`() {
+        val cfg = ProductConfigApi.parse(milkJson(4, 4, "VOL-200", cappuccinoMilk), 4, store).config!!
+        val price: (String) -> BigDecimal? = { if (it == "MILK-COCONUT") BigDecimal("60") else null }
+        val opts = ConfigOptsMapper.all(cfg, "VOL-200", price)!!
+
+        assertEquals(2, opts.milk.size)
+        assertEquals(
+            "секция молока не скрывается при наличии бесплатного «Обычного»",
+            listOf(SheetSections.MILK),
+            SheetSections.forOpts(1, opts.milk, opts.syrup, opts.sugar, opts.extra),
+        )
+
+        val regular = opts.milk.first { it.label.startsWith("Обычное") }
+        val paid = opts.milk.first { it.label.startsWith("Кокосовое") }
+        assertEquals(regular.key, ToppingRules.defaultOf(opts.milk.map { it.rule() })?.key)
+        assertTrue(regular.zeroOption)
+        assertTrue("платная альтернатива доступна, если есть в номенклатуре", paid.sellable)
+        assertEquals(BigDecimal("60"), paid.price)
+
+        val freeLines = DrinkConfig.receiptLines(drink("VOL-200", "Капучино 200 мл", "180"), listOf(regular.toTopping("milk")))
+        assertEquals("бесплатное молоко не создаёт позицию", 1, freeLines.size)
+
+        val paidLines = DrinkConfig.receiptLines(drink("VOL-200", "Капучино 200 мл", "180"), listOf(paid.toTopping("milk")))
+        assertEquals(listOf("VOL-200", "MILK-COCONUT"), paidLines.map { it.uuid })
+        assertEquals(BigDecimal("60"), paidLines[1].priceRub)
+        assertEquals(DrinkConfig.Role.MILK, paidLines[1].role)
+    }
+
+    /** Фикстура B: американо — молоко необязательное, по умолчанию платное 30 ₽. */
+    private val americanoMilk = """
+        {"required":false,"byProductId":{"1":{"schemeId":2,"options":[
+          {"id":1,"label":"Молоко","isDefault":true,"isFree":false,"sendToReceipt":true,"evotorUuid":"MILK-30","available":true},
+          {"id":2,"label":"Молоко кокосовое","isDefault":false,"isFree":false,"sendToReceipt":true,"evotorUuid":"MILK-COCONUT","available":true}
+        ]}}}
+    """.trimIndent()
+
+    @Test
+    fun `fixture B - optional americano milk can be skipped and default paid milk adds one line`() {
+        val cfg = ProductConfigApi.parse(milkJson(1, 1, "VOL-AM", americanoMilk), 1, store).config!!
+        val price: (String) -> BigDecimal? = {
+            when (it) {
+                "MILK-30" -> BigDecimal("30")
+                "MILK-COCONUT" -> BigDecimal("60")
+                else -> null
+            }
+        }
+        val opts = ConfigOptsMapper.all(cfg, "VOL-AM", price)!!
+
+        assertEquals(2, opts.milk.size)
+        assertTrue("required=false: молоко не обязано быть выбранным", opts.milk.none { it.required })
+        assertTrue(ToppingRules.blockers(ConfigOptsMapper.ruleGroups(opts), emptySet()).isEmpty())
+
+        val defaultOpt = opts.milk.first { it.key == ToppingRules.defaultOf(opts.milk.map { o -> o.rule() })?.key }
+        assertFalse(defaultOpt.zeroOption)
+        val lines = DrinkConfig.receiptLines(drink("VOL-AM", "Американо 200 мл", "120"), listOf(defaultOpt.toTopping("milk")))
+        assertEquals(2, lines.size)
+        assertEquals("MILK-30", lines[1].uuid)
+        assertEquals(BigDecimal("30"), lines[1].priceRub)
+    }
+
+    @Test
+    fun `fixture C - legacy americano without milk opens without a milk section`() {
+        val json = """
+            {"ok":true,"schemaVersion":1,"storeUuid":"$store","productId":1,
+             "volumes":[{"productId":1,"evotorUuid":"VOL-AM","name":"Американо 200 мл","label":"200 мл","available":true}],
+             "additions":{"required":false,"byProductId":{"1":{"schemeId":1,"options":[
+               {"id":21,"name":"Бурбонская ваниль","groupKey":"12","evotorUuid":"ADD-1","priceRub":40,
+                "required":false,"maxCount":2,"isDefault":false,"zeroOption":false,"available":true,"sendToReceipt":true}]}}}}
+        """.trimIndent()
+        val cfg = ProductConfigApi.parse(json, 1, store).config!!
+        assertNull(cfg.milk)
+        val opts = ConfigOptsMapper.all(cfg, "VOL-AM") { if (it == "ADD-1") BigDecimal("40") else null }!!
+        assertTrue(opts.milk.isEmpty())
+        assertFalse(SheetSections.forOpts(1, opts.milk, opts.syrup, opts.sugar, opts.extra).contains(SheetSections.MILK))
+        assertTrue(ProductConfigGuard.blockers(cfg, "VOL-AM").isEmpty())
+    }
+
+    @Test
+    fun `milk is not duplicated in the additions section`() {
+        val cfg = ProductConfigApi.parse(prodJson(), 5, store).config!!
+        val opts = ConfigOptsMapper.all(cfg, "VOL-400", priceOf)!!
+        val sections = SheetSections.forOpts(3, opts.milk, opts.syrup, opts.sugar, opts.extra)
+        assertEquals(listOf("Объём", "Молоко", "Сироп", "Сахар", "Добавки"), sections)
+        assertEquals("секция «Молоко» одна", 1, sections.count { it == SheetSections.MILK })
+
+        val milkLabels = opts.milk.map { it.label.lowercase() }.toSet()
+        val addonLabels = (opts.syrup + opts.sugar + opts.extra).map { it.label.lowercase() }
+        assertTrue("молоко не должно дублироваться в добавках: $addonLabels", addonLabels.none { it in milkLabels })
     }
 }
