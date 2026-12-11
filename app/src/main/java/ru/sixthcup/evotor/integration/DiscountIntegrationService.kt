@@ -4,10 +4,8 @@ import android.os.RemoteException
 import android.util.Log
 import org.json.JSONObject
 import ru.evotor.framework.core.IntegrationService
-import ru.evotor.framework.core.action.event.receipt.changes.receipt.SetExtra
 import ru.evotor.framework.core.action.event.receipt.discount.ReceiptDiscountEvent
 import ru.evotor.framework.core.action.event.receipt.discount.ReceiptDiscountEventProcessor
-import ru.evotor.framework.core.action.event.receipt.discount.ReceiptDiscountEventResult
 import ru.evotor.framework.core.action.processor.ActionProcessor
 import ru.evotor.framework.receipt.Receipt
 import ru.evotor.framework.receipt.ReceiptApi
@@ -19,7 +17,6 @@ import ru.sixthcup.evotor.data.Cart
 import ru.sixthcup.evotor.data.DiscountCalc
 import ru.sixthcup.evotor.data.DiscountFailure
 import ru.sixthcup.evotor.data.PreorderPullSession
-import ru.sixthcup.evotor.data.QueueNumberStore
 import ru.sixthcup.evotor.data.SalePrintLoyalty
 import ru.sixthcup.evotor.data.SalePrintStore
 import ru.sixthcup.evotor.data.CardInfo
@@ -49,57 +46,18 @@ class DiscountIntegrationService : IntegrationService() {
                     // в этот чек не добавляем — иначе спишутся два правила сразу.
                     val orderBenefit = if (preorderId != null) PreorderPullSession.benefit() else null
                     if (orderBenefit != null) {
-                        val combo = comboDiscountForReceipt()
                         Log.i(
                             "DiscountIntegration",
                             "order_benefit order=${preorderId?.take(8)} kind=${orderBenefit.kind} " +
-                                "rub=${orderBenefit.amountRub.toPlainString()} combo=${combo.toPlainString()}",
+                                "rub=${orderBenefit.amountRub.toPlainString()} positions_only=1",
                         )
-                        if (combo.signum() > 0) {
-                            callback.onResult(
-                                ReceiptDiscountEventResult(
-                                    combo,
-                                    SetExtra(
-                                        CardSession.extras(
-                                            info, freeApplied = false, cashbackKopecks = 0L,
-                                            queue = QueueNumberStore.peek(applicationContext),
-                                            voucherId = null, preorderId = preorderId,
-                                        ),
-                                    ),
-                                    emptyList(),
-                                    null,
-                                ),
-                            )
-                        } else {
-                            // extras уже записаны при открытии чека (SellLauncher) — не перетираем.
-                            callback.skip()
-                        }
+                        // Деньги уже в ценах позиций (SellLauncher); чековую скидку не возвращаем.
+                        callback.skip()
                         return
                     }
                     if (info == null || info.code.isEmpty()) {
-                        Log.i("DiscountIntegration", "loyalty_discount_skip reason=no_card")
-                        // Без карты гостя остаётся только выгода комбо — она не требует резерва.
-                        val comboOnly = CheckoutChoice.comboRub(applicationContext)
-                        if (comboOnly.signum() > 0) {
-                            val grossNoCard = receiptUnitPrices().fold(BigDecimal.ZERO) { a, p -> a.add(p.second) }
-                            if (grossNoCard.signum() > 0) {
-                                // Связь с предзаказом/очередью должна попасть в sc и без карты.
-                                val extra = preorderId?.let {
-                                    SetExtra(
-                                        CardSession.extras(
-                                            null, freeApplied = false, cashbackKopecks = 0L,
-                                            queue = QueueNumberStore.peek(applicationContext),
-                                            voucherId = null, preorderId = it,
-                                        ),
-                                    )
-                                }
-                                callback.onResult(
-                                    ReceiptDiscountEventResult(comboOnly.min(grossNoCard), extra, emptyList(), null),
-                                )
-                                return
-                            }
-                        }
-                        // Без скидки extras не трогаем: их уже записал SellLauncher (preorder/qn).
+                        // Комбо и раньше уходило в позиции через SellLauncher; на чек — ничего.
+                        Log.i("DiscountIntegration", "loyalty_discount_skip reason=no_card positions_only=1")
                         callback.skip()
                         return
                     }
@@ -144,19 +102,12 @@ class DiscountIntegrationService : IntegrationService() {
                     val freeDiscount = calc.free
                     val cbRub = calc.cashback
                     val freeApplied = freeDiscount.signum() > 0
-                    // Скидка комбо — фиксированная выгода набора (позиции в чеке реальные, цена полная).
-                    // Её складываем с льготой и снова держим пол 1 ₽ на итоге чека.
+                    // Комбо — такая же скидка, как кэшбэк: уходит ценой позиций в SellLauncher.
                     val comboRub = CheckoutChoice.comboRub(applicationContext)
                     val grossKopecks = DiscountCalc.kopecks(gross)
-                    val comboKopecks = DiscountCalc.kopecks(comboRub)
-                    // Подарок и ваучер уже сидят в ценах позиций (SellLauncher.setPriceWithDiscountPosition).
-                    // На чек оставляем только кэшбэк и комбо: иначе скидка удвоится.
-                    val split = FiscalCalc.split(gross, eligibleUnitPrices, info, choice, now)
-                    var discountKopecks = (split.receiptDiscountKopecks + comboKopecks).coerceAtMost(grossKopecks)
-                    val total = BigDecimal(discountKopecks).divide(BigDecimal(100), 2, RoundingMode.DOWN)
+                    val split = FiscalCalc.split(gross, eligibleUnitPrices, info, choice, now, comboRub = comboRub)
                     // Фактическая скидка после пола 1 ₽; cb в extras не должен превышать её.
-                    val cbKopecks = split.receiptDiscountKopecks
-                    val voucherApplied = calc.voucher.signum() > 0
+                    val cbKopecks = split.cashbackKopecks
                     logDiscount(
                         reserved = reserved,
                         freeChosen = freeChosen,
@@ -173,35 +124,14 @@ class DiscountIntegrationService : IntegrationService() {
                     }
                     Log.i(
                         "DiscountIntegration",
-                        "fiscal_discount gross=$grossKopecks discount=$discountKopecks " +
-                            "net=${grossKopecks - discountKopecks} gift=$freeApplied voucher=${split.voucherId ?: 0} " +
+                        "fiscal_discount gross=$grossKopecks discount=${split.positionDiscountKopecks} " +
+                            "net=${grossKopecks - split.positionDiscountKopecks} gift=$freeApplied " +
+                            "voucher=${split.voucherId ?: 0} cashback=$cbKopecks combo=${split.comboKopecks} " +
                             "on_positions=${split.positionDiscountKopecks} receiptPositions=${prices.size} " +
-                            "reason=already_on_positions",
+                            "receipt_discount=0 reason=already_on_positions",
                     )
-                    Log.i(
-                        "DiscountIntegration",
-                        "extras_written v=2 hasOp=${info.reservationId != null} free=${if (freeApplied) 1 else 0} " +
-                            "cb=$cbKopecks voucher=${if (voucherApplied) chosenVoucher?.id else 0} " +
-                            "voucherRub=${calc.voucher.toPlainString()}",
-                    )
-                    callback.onResult(
-                        ReceiptDiscountEventResult(
-                            total,
-                            SetExtra(
-                            CardSession.extras(
-                                info,
-                                freeApplied,
-                                cbKopecks,
-                                QueueNumberStore.peek(applicationContext),
-                                voucherId = if (voucherApplied) chosenVoucher?.id else null,
-                                // Иначе этот SetExtra затирал бы sc.preorder, записанный при открытии чека.
-                                preorderId = preorderId,
-                            ),
-                        ),
-                            emptyList(),
-                            null,
-                        ),
-                    )
+                    // extras уже записал SellLauncher; чековую скидку не возвращаем — иначе удвоение.
+                    callback.skip()
                 } catch (t: Throwable) {
                     // Тихий skip скрывал дефект: пишем причину и показываем кассиру сообщение.
                     Log.e("DiscountIntegration", "discount_failed", t)
@@ -282,15 +212,6 @@ class DiscountIntegrationService : IntegrationService() {
         } catch (t: Throwable) {
             Log.w("DiscountIntegration", "print_snapshot_failed", t)
         }
-    }
-
-    /** Комбо на весь чек (рубли), но не больше суммы чека. */
-    private fun comboDiscountForReceipt(): BigDecimal {
-        val combo = CheckoutChoice.comboRub(applicationContext)
-        if (combo.signum() <= 0) return BigDecimal.ZERO
-        val gross = receiptUnitPrices().fold(BigDecimal.ZERO) { a, p -> a.add(p.second) }
-            .takeIf { it.signum() > 0 } ?: Cart.gross()
-        return combo.min(gross.max(BigDecimal.ZERO))
     }
 
     private fun receiptUnitPrices(): List<Pair<BigDecimal, BigDecimal>> {

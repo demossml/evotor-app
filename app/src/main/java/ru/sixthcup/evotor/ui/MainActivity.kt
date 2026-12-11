@@ -3118,13 +3118,11 @@ class MainActivity : AppCompatActivity() {
     /** Скидка комбо по текущей корзине (рубли). */
     private fun comboDiscountRub(): BigDecimal = Combos.discountFor(Cart.all(), combos)
 
-    /** Итог к оплате: сумма реальных позиций минус выгода комбо. */
     /**
-     * К оплате: остаток после льготы (с фискальным полом 1 ₽) минус комбо.
+     * К оплате: остаток после льготы и комбо (общий фискальный split).
      * Цифра справочная — деньги принимает POS, но она совпадает с тем, что уйдёт в ККТ.
      */
-    private fun cartTotalRub(): BigDecimal =
-        currentBenefits().payable.subtract(comboDiscountRub()).max(BigDecimal.ZERO)
+    private fun cartTotalRub(): BigDecimal = currentBenefits().payable.max(BigDecimal.ZERO)
 
     private fun nowSec(): Long = System.currentTimeMillis() / 1000
 
@@ -3141,6 +3139,7 @@ class MainActivity : AppCompatActivity() {
         activeOrderBenefit(),
         // Фактическая скидка считается по позициям (пол 1 ₽), чтобы сумма на экране == чек.
         Cart.all(),
+        comboDiscountRub(),
     )
 
     /** Льгота предзаказа действует, пока её состав реально лежит в корзине. */

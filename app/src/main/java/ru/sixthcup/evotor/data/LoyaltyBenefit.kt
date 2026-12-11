@@ -84,9 +84,15 @@ object LoyaltyPreview {
          * чтобы цифра на экране совпала с чеком. Пусто — берём расчёт из [FiscalCalc].
          */
         lines: List<CartLine> = emptyList(),
+        /** Выгода комбо (рубли): считается тем же split, что уйдёт в чек. */
+        comboRub: BigDecimal = BigDecimal.ZERO,
     ): Benefits {
         if (orderBenefit != null && orderBenefit.hasAmount && gross.signum() > 0) {
-            val split = FiscalCalc.split(gross, eligible, card, choice, nowSec, orderBenefit.amountRub)
+            val split = FiscalCalc.split(
+                gross, eligible, card, choice, nowSec,
+                orderBenefitRub = orderBenefit.amountRub,
+                comboRub = comboRub,
+            )
             val appliedKopecks = if (lines.isEmpty()) {
                 split.totalDiscountKopecks
             } else {
@@ -108,41 +114,34 @@ object LoyaltyPreview {
                 orderBenefitTitle = orderBenefit.title.takeIf { it.isNotBlank() },
             )
         }
-        if (card == null || card.code.isEmpty()) return Benefits.NONE.copy(payable = gross.max(BigDecimal.ZERO))
-        val reserved = DiscountCalc.reserved(card, nowSec) && card.canRedeem && CardSession.hasSecureProof(card)
+        if (card == null || card.code.isEmpty()) {
+            // Без карты остаётся только комбо — тоже через общий split.
+            val bd = FiscalCalc.split(gross, eligible, null, choice, nowSec, comboRub = comboRub)
+            val payable = BigDecimal(DiscountCalc.kopecks(gross) - bd.totalDiscountKopecks)
+                .coerceAtLeast(BigDecimal.ZERO)
+                .divide(BigDecimal(100), 2, RoundingMode.DOWN)
+            return Benefits.NONE.copy(
+                total = BigDecimal(bd.totalDiscountKopecks).divide(BigDecimal(100), 2, RoundingMode.DOWN),
+                payable = payable,
+                floorApplied = bd.floorApplied,
+            )
+        }
         val voucher = choice.voucherId?.let { id -> card.vouchers.firstOrNull { it.id == id } }
-        val calc = DiscountCalc.compute(
-            gross = gross,
-            eligibleUnitPrices = eligible,
-            reserved = reserved,
-            freeChosen = choice.free,
-            freeAvailable = card.freeAvailable,
-            requestedCashbackKopecks = choice.cashbackKopecks,
-            cardCashbackKopecks = card.cashbackKopecks,
-            voucher = voucher,
-            voucherAllowed = VoucherCalc.allowedTogether(
-                voucher,
-                DiscountCalc.freeApplies(reserved, choice.free, card.freeAvailable, eligible),
-            ),
-            cashbackAllowed = CardSession.cashbackRedeemable(card, reserved),
-        )
-        // Итог — из того же расклада, что уходит в позиции и в скидку на чек: цифры не разойдутся.
-        val bd = FiscalCalc.split(gross, eligible, card, choice, nowSec)
+        // Итог и части — из того же расклада, что уходит в позиции: цифры не разойдутся.
+        val bd = FiscalCalc.split(gross, eligible, card, choice, nowSec, comboRub = comboRub)
         val total = BigDecimal(bd.totalDiscountKopecks).divide(BigDecimal(100), 2, RoundingMode.DOWN)
         val payable = BigDecimal(DiscountCalc.kopecks(gross) - bd.totalDiscountKopecks)
             .coerceAtLeast(BigDecimal.ZERO)
             .divide(BigDecimal(100), 2, RoundingMode.DOWN)
-        // Подарок реально даёт скидку «цена − 1 ₽»: единица остаётся в чеке за рубль.
-        val giftRub = if (calc.free.signum() > 0) {
-            calc.free.subtract(FiscalCalc.GIFT_FISCAL_MIN).max(BigDecimal.ZERO).setScale(2, RoundingMode.DOWN)
-        } else BigDecimal.ZERO
+        fun rub(kopecks: Long): BigDecimal =
+            BigDecimal(kopecks).divide(BigDecimal(100), 2, RoundingMode.DOWN)
         return Benefits(
-            free = giftRub,
-            voucher = calc.voucher,
-            cashback = calc.cashback,
+            free = rub(bd.giftKopecks),
+            voucher = rub(bd.voucherKopecks),
+            cashback = rub(bd.cashbackKopecks),
             total = total,
             payable = payable,
-            voucherTitle = if (calc.voucher.signum() > 0) voucher?.title else null,
+            voucherTitle = voucher?.title?.takeIf { bd.voucherKopecks > 0L },
             floorApplied = bd.floorApplied,
         )
     }

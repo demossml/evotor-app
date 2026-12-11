@@ -73,13 +73,17 @@ object SellLauncher {
             val preorderId = PreorderPullSession.orderId()
             val preorderInCart = preorderId != null && lines.any { it.cartKey.startsWith("pre:$preorderId:") }
             val orderBenefit = if (preorderInCart) PreorderPullSession.benefit() else null
+            // Комбо — такая же скидка, как кэшбэк: уходит ценой позиций, а не чековым discount.
+            val comboRub = CheckoutChoice.comboRub(activity)
             val split = FiscalCalc.split(
                 Cart.gross(), Cart.giftEligibleLines().map { it.priceRub },
                 CardSession.get(activity), Choice.normalize(freeApplied, spendCashback, cashbackKopecks, voucherId),
                 System.currentTimeMillis() / 1000,
                 orderBenefitRub = orderBenefit?.amountRub ?: BigDecimal.ZERO,
+                comboRub = comboRub,
             )
-            val fiscalLines = FiscalLines.build(lines, split)
+            val built = FiscalLines.buildWithApplied(lines, split)
+            val fiscalLines = built.lines
             if (split.positionDiscountKopecks > 0) {
                 // Пол 1 ₽ на единицу может «съесть» последний рубль скидки — фиксируем в лог.
                 val appliedPosition = DiscountCalc.kopecks(Cart.gross()) - FiscalLines.payableKopecks(fiscalLines)
@@ -93,7 +97,8 @@ object SellLauncher {
                 Log.i(
                     "SellLauncher",
                     "fiscal_positions discount=${split.positionDiscountKopecks} gift=${split.giftApplied} " +
-                        "voucher=${split.voucherId ?: 0} floor=${split.floorApplied} lines=${fiscalLines.size}",
+                        "voucher=${split.voucherId ?: 0} cashback=${built.cashbackKopecks} " +
+                        "combo=${built.comboKopecks} floor=${split.floorApplied} lines=${fiscalLines.size}",
                 )
             }
             // Решение «какие строки корзины станут позициями и по какой цене» считает чистый
@@ -191,12 +196,12 @@ object SellLauncher {
                         ),
                         cashbackAllowed = CardSession.cashbackRedeemable(card, reservedBase),
                     )
-                    extrasFree = if (calc.free.signum() > 0) 1 else 0
+                    extrasFree = if (split.giftKopecks > 0L) 1 else 0
                     // Фактическая скидка после пола 1 ₽; иначе backend спишет больше, чем ушло в чек.
-                    extrasCb = split.receiptDiscountKopecks
+                    extrasCb = built.cashbackKopecks
                     extrasHasOp = card.reservationId != null
                     // Ваучер уходит только если он реально даёт скидку (резерв есть, stackable соблюдён).
-                    extrasVoucher = if (calc.voucher.signum() > 0) voucher?.id ?: 0 else 0
+                    extrasVoucher = if (split.voucherKopecks > 0L) voucher?.id ?: 0 else 0
                     Log.i(
                         "SellLauncher",
                         "receipt_discount free=${extrasFree} cb=$extrasCb voucher=$extrasVoucher " +

@@ -35,7 +35,16 @@ class FiscalDiscountTest {
         qty: String = "1",
         eligible: Boolean = true,
         optionId: Int? = null,
-    ) = CartLine(uuid, name, d(price), d(qty), freeEligible = eligible, optionId = optionId)
+        comboGroupId: String? = null,
+    ) = CartLine(
+        productUuid = uuid,
+        name = name,
+        priceRub = d(price),
+        quantity = d(qty),
+        freeEligible = eligible,
+        optionId = optionId,
+        comboGroupId = comboGroupId,
+    )
 
     private fun choice(free: Boolean = false, cashback: Boolean = false, kopecks: Long = 0L, voucher: Int? = null) =
         Choice.normalize(free, cashback, kopecks, voucher)
@@ -64,16 +73,60 @@ class FiscalDiscountTest {
             identifiedBy = "PHONE", cashbackKopecks = 25000, balanceKopecks = 25000,
         )
         val s = FiscalCalc.split(d("250"), listOf(d("250")), phone, choice(cashback = true, kopecks = 25000), now)
-        assertEquals(24900L, s.receiptDiscountKopecks)
-        assertEquals(0L, s.positionDiscountKopecks)
+        assertEquals(24900L, s.positionDiscountKopecks)
+        assertEquals(0L, s.receiptDiscountKopecks)
+        assertEquals(24900L, s.cashbackKopecks)
         assertTrue(s.floorApplied)
+
+        // extras.cb = фактически применённый кэшбэк после пола 1 ₽.
+        val built = FiscalLines.buildWithApplied(listOf(line(price = "250")), s)
+        assertEquals(24900L, built.cashbackKopecks)
+        assertEquals(d("1.00"), built.lines.single().unitPriceWithDiscount)
     }
 
     @Test
-    fun `cashback stays on the receipt and is never doubled`() {
+    fun `cashback goes to positions and is never doubled`() {
         val s = FiscalCalc.split(d("400"), emptyList(), card(freeAvailable = 0), choice(cashback = true, kopecks = 5000L), now)
-        assertEquals(0L, s.positionDiscountKopecks)
-        assertEquals(5000L, s.receiptDiscountKopecks)
+        assertEquals(5000L, s.positionDiscountKopecks)
+        assertEquals(0L, s.receiptDiscountKopecks)
+        assertEquals(5000L, s.cashbackKopecks)
+    }
+
+    @Test
+    fun `cashback reduces the position price and extras cb`() {
+        val phone = card(freeAvailable = 0, reservationId = null).copy(
+            identifiedBy = "PHONE", cashbackKopecks = 30000, balanceKopecks = 30000,
+        )
+        val lines = listOf(line(price = "300"))
+        val s = FiscalCalc.split(d("300"), emptyList(), phone, choice(cashback = true, kopecks = 10000), now)
+        assertEquals(10000L, s.positionDiscountKopecks)
+        assertEquals(0L, s.receiptDiscountKopecks)
+
+        val built = FiscalLines.buildWithApplied(lines, s)
+        assertEquals(10000L, built.cashbackKopecks)
+        assertEquals(0L, built.comboKopecks)
+        assertEquals(d("200.00"), built.lines.single().unitPriceWithDiscount)
+        assertEquals(20000L, FiscalLines.payableKopecks(built.lines))
+    }
+
+    @Test
+    fun `combo discount is spread over combo lines and not sent to the receipt`() {
+        val lines = listOf(
+            line(uuid = "latte", price = "250", comboGroupId = "c1"),
+            line(uuid = "croissant", name = "Круассан", price = "150", eligible = false, comboGroupId = "c1"),
+        )
+        val s = FiscalCalc.split(d("400"), emptyList(), null, choice(), now, comboRub = d("50"))
+        assertEquals(5000L, s.positionDiscountKopecks)
+        assertEquals(0L, s.receiptDiscountKopecks)
+        assertEquals(5000L, s.comboKopecks)
+
+        val built = FiscalLines.buildWithApplied(lines, s)
+        assertEquals(5000L, built.comboKopecks)
+        assertEquals(35000L, FiscalLines.payableKopecks(built.lines))
+        // Обе строки комбо получили скидку пропорционально, а не «всю на первую».
+        assertEquals(2, built.lines.count { it.unitPriceWithDiscount != null })
+        assertEquals(d("218.75"), built.lines.first { it.productUuid == "latte" }.unitPriceWithDiscount)
+        assertEquals(d("131.25"), built.lines.first { it.productUuid == "croissant" }.unitPriceWithDiscount)
     }
 
     @Test

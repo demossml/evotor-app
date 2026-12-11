@@ -81,6 +81,13 @@ class LoyaltyBenefitTest {
     }
 
     @Test
+    fun `combo is included in the preview payable`() {
+        val b = LoyaltyPreview.of(null, choice(), d("400"), emptyList(), now, comboRub = d("50"))
+        assertEquals(d("350.00"), b.payable)
+        assertEquals(d("50.00"), b.total)
+    }
+
+    @Test
     fun `no reservation means no discount and full price`() {
         val b = LoyaltyPreview.of(
             card(reservationId = null, freeStatus = "NONE", vouchers = listOf(voucher15)),

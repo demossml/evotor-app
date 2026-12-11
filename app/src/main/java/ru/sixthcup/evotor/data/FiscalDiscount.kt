@@ -6,19 +6,26 @@ import java.math.RoundingMode
 /**
  * Раскладка льготы между позициями и чеком.
  *
- * `evo.v2.receipt.sell.receiptDiscount` срабатывает не всегда (часто нужен тап иконки на экране
- * оплаты), поэтому подарок и ваучер уходят в чек **на уровне позиций** через
- * `Position.setPriceWithDiscountPosition`. Кэшбэк и комбо остаются скидкой на чек.
+ * Вся денежная скидка (подарок, ваучер, кэшбэк, комбо, льгота заказа) уходит **ценами
+ * позиций** через `Position.setPriceWithDiscountPosition`: чековая скидка
+ * `evo.v2.receipt.sell.receiptDiscount` на части прошивок не срабатывает без тапа иконки.
+ * Поэтому `receiptDiscountKopecks` здесь всегда 0 — оставлен для совместимости.
  */
 data class FiscalSplit(
-    /** Скидка, которую касса кладёт в `priceWithDiscountPosition` (подарок + ваучер), копейки. */
+    /** Вся скидка, которая уйдёт в позиции, копейки. */
     val positionDiscountKopecks: Long,
-    /** Скидка на весь чек (кэшбэк), копейки. Уходит в `ReceiptDiscountEventResult`. */
+    /** Скидка на чек, копейки. После переноса в позиции всегда 0. */
     val receiptDiscountKopecks: Long,
     val giftApplied: Boolean,
     val voucherId: Int?,
-    /** Сработал фискальный пол 1 ₽: подарок не может сделать чек нулевым. */
+    /** Сработал фискальный пол 1 ₽: скидка урезана, чек не может стать нулевым. */
     val floorApplied: Boolean,
+    /** Фактически применённые части после пола — для логов и extras.sc.cb. */
+    val giftKopecks: Long = 0L,
+    val voucherKopecks: Long = 0L,
+    val cashbackKopecks: Long = 0L,
+    val comboKopecks: Long = 0L,
+    val orderBenefitKopecks: Long = 0L,
 ) {
     val totalDiscountKopecks: Long get() = positionDiscountKopecks + receiptDiscountKopecks
 }
@@ -34,16 +41,16 @@ object FiscalCalc {
         choice: Choice,
         nowSec: Long,
         /**
-         * Скидка льготы предзаказа (рубли). Больше нуля — это **единственное** правило чека:
-         * карточные подарок/ваучер/кэшбэк не применяются, иначе спишут дважды.
+         * Скидка льготы предзаказа (рубли). Больше нуля — карточные правила не применяются.
          */
         orderBenefitRub: BigDecimal = BigDecimal.ZERO,
+        /** Выгода комбо (рубли): реальные позиции в чеке, скидка — их ценами. */
+        comboRub: BigDecimal = BigDecimal.ZERO,
     ): FiscalSplit {
         val grossKopecks = DiscountCalc.kopecks(gross).coerceAtLeast(0L)
-        if (orderBenefitRub.signum() > 0) return orderBenefitSplit(grossKopecks, orderBenefitRub)
-        if (card == null || card.code.isEmpty()) {
-            return FiscalSplit(0L, 0L, giftApplied = false, voucherId = null, floorApplied = false)
-        }
+        val comboRequested = DiscountCalc.kopecks(comboRub).coerceAtLeast(0L)
+        if (orderBenefitRub.signum() > 0) return orderBenefitSplit(grossKopecks, orderBenefitRub, comboRequested)
+        if (card == null || card.code.isEmpty()) return noCardSplit(grossKopecks, comboRequested)
         val reservedBase = DiscountCalc.reserved(card, nowSec)
         val reserved = reservedBase && card.canRedeem && CardSession.hasSecureProof(card)
         val voucher = choice.voucherId?.let { id -> card.vouchers.firstOrNull { it.id == id } }
@@ -63,77 +70,83 @@ object FiscalCalc {
             cashbackAllowed = CardSession.cashbackRedeemable(card, reservedBase),
         )
         val giftApplied = calc.free.signum() > 0
-        val voucherApplied = calc.voucher.signum() > 0
-        // Подарок опускает цену ОДНОЙ единицы ровно до 1 ₽ (не до нуля и не «всю линию целиком»).
+        // Подарок опускает цену ОДНОЙ единицы ровно до 1 ₽.
         val cheapestEligible = eligibleUnitPrices.minOrNull()?.let { DiscountCalc.kopecks(it) } ?: 0L
-        val giftDiscount = if (giftApplied) {
+        val giftRequested = if (giftApplied) {
             (cheapestEligible - DiscountCalc.GIFT_FISCAL_MIN_KOPECKS).coerceAtLeast(0L)
         } else 0L
-        var positionDiscount = (giftDiscount + DiscountCalc.kopecks(calc.voucher)).coerceAtMost(grossKopecks)
-        var receiptDiscount = DiscountCalc.kopecks(calc.cashback).coerceAtMost(grossKopecks)
-
-        var floor = false
-        // Кэшбэк может покрыть 100% корзины, но не может сделать чек нулевым.
-        if (receiptDiscount > 0L) {
-            if (grossKopecks < DiscountCalc.GIFT_FISCAL_MIN_KOPECKS) {
-                receiptDiscount = 0L
-            } else {
-                val maxReceipt = (grossKopecks - DiscountCalc.GIFT_FISCAL_MIN_KOPECKS).coerceAtLeast(0L)
-                if (receiptDiscount > maxReceipt) {
-                    receiptDiscount = maxReceipt
-                    floor = true
-                }
-            }
-        }
-        if (giftApplied || voucherApplied) {
-            if (grossKopecks < DiscountCalc.GIFT_FISCAL_MIN_KOPECKS) {
-                // Чек дешевле рубля не раздуваем: скидки нет.
-                positionDiscount = 0L
-            } else {
-                // Страховка: после всех скидок на чеке должно остаться минимум 1 ₽.
-                val maxPosition = (grossKopecks - receiptDiscount - DiscountCalc.GIFT_FISCAL_MIN_KOPECKS).coerceAtLeast(0L)
-                if (positionDiscount > maxPosition) {
-                    positionDiscount = maxPosition
-                    floor = true
-                }
-            }
-        }
-        if (giftApplied) floor = true
+        val voucherRequested = DiscountCalc.kopecks(calc.voucher)
+        val cashbackRequested = DiscountCalc.kopecks(calc.cashback)
+        // Всё уходит в позиции: на чеке должен остаться минимум 1 ₽.
+        val maxPosition = (grossKopecks - DiscountCalc.GIFT_FISCAL_MIN_KOPECKS).coerceAtLeast(0L)
+        var room = maxPosition
+        val giftKopecks = minOf(giftRequested, room).also { room -= it }
+        val voucherKopecks = minOf(voucherRequested, room).also { room -= it }
+        val cashbackKopecks = minOf(cashbackRequested, room).also { room -= it }
+        val comboKopecks = minOf(comboRequested, room)
+        val requested = giftRequested + voucherRequested + cashbackRequested + comboRequested
         return FiscalSplit(
-            positionDiscountKopecks = positionDiscount,
-            receiptDiscountKopecks = receiptDiscount,
+            positionDiscountKopecks = giftKopecks + voucherKopecks + cashbackKopecks + comboKopecks,
+            receiptDiscountKopecks = 0L,
             giftApplied = giftApplied,
-            voucherId = if (voucherApplied) voucher?.id else null,
-            floorApplied = floor,
+            voucherId = voucher?.id?.takeIf { voucherKopecks > 0L },
+            floorApplied = requested > maxPosition || giftApplied,
+            giftKopecks = giftKopecks,
+            voucherKopecks = voucherKopecks,
+            cashbackKopecks = cashbackKopecks,
+            comboKopecks = comboKopecks,
         )
     }
 
     /**
-     * Льгота предзаказа одной суммой: уходит ценами позиций (этот механизм срабатывает на всех
-     * прошивках), карточные правила при этом не считаются. Пол 1 ₽ держим как у подарочных правил.
+     * Льгота предзаказа одной суммой: уходит ценами позиций. Комбо складывается с ней
+     * в тот же общий лимит (минимум 1 ₽ на чеке).
      */
-    private fun orderBenefitSplit(grossKopecks: Long, benefitRub: BigDecimal): FiscalSplit {
+    private fun orderBenefitSplit(
+        grossKopecks: Long,
+        benefitRub: BigDecimal,
+        comboRequested: Long,
+    ): FiscalSplit {
         if (grossKopecks < DiscountCalc.GIFT_FISCAL_MIN_KOPECKS) {
-            // Чек дешевле рубля не раздуваем и не обнуляем: скидки нет.
             return FiscalSplit(0L, 0L, giftApplied = false, voucherId = null, floorApplied = false)
         }
         val maxDiscount = grossKopecks - DiscountCalc.GIFT_FISCAL_MIN_KOPECKS
         val requested = DiscountCalc.kopecks(benefitRub).coerceAtLeast(0L)
-        val discount = requested.coerceAtMost(maxDiscount)
+        val benefit = requested.coerceAtMost(maxDiscount)
+        val combo = comboRequested.coerceAtMost(maxDiscount - benefit)
         return FiscalSplit(
-            positionDiscountKopecks = discount,
+            positionDiscountKopecks = benefit + combo,
             receiptDiscountKopecks = 0L,
             giftApplied = false,
             voucherId = null,
-            floorApplied = requested > discount,
+            floorApplied = requested + comboRequested > maxDiscount,
+            orderBenefitKopecks = benefit,
+            comboKopecks = combo,
+        )
+    }
+
+    /** Без карты остаётся только выгода комбо — тоже ценами позиций. */
+    private fun noCardSplit(grossKopecks: Long, comboRequested: Long): FiscalSplit {
+        if (comboRequested <= 0L) {
+            return FiscalSplit(0L, 0L, giftApplied = false, voucherId = null, floorApplied = false)
+        }
+        val maxDiscount = (grossKopecks - DiscountCalc.GIFT_FISCAL_MIN_KOPECKS).coerceAtLeast(0L)
+        val combo = comboRequested.coerceAtMost(maxDiscount)
+        return FiscalSplit(
+            positionDiscountKopecks = combo,
+            receiptDiscountKopecks = 0L,
+            giftApplied = false,
+            voucherId = null,
+            floorApplied = combo < comboRequested,
+            comboKopecks = combo,
         )
     }
 }
 
 /**
  * Позиция для Эвотора с ценой «как есть» и (опционально) ценой со скидкой.
- * Позиции не склеиваются: подарочная единица выносится отдельной строкой,
- * чтобы скидка легла ровно на неё.
+ * Позиции не склеиваются: скидочная единица выносится отдельной строкой, чтобы скидка
+ * легла ровно на неё.
  */
 data class FiscalLine(
     val productUuid: String,
@@ -142,58 +155,81 @@ data class FiscalLine(
     val unitPrice: BigDecimal,
     val unitPriceWithDiscount: BigDecimal?,
     val recipe: String? = null,
+    /** Группа комбо: нужна, чтобы распределить выгоду по строкам набора. */
+    val comboGroupId: String? = null,
 ) {
     fun total(): BigDecimal = (unitPriceWithDiscount ?: unitPrice).multiply(quantity)
 }
 
 object FiscalLines {
+    data class Built(
+        val lines: List<FiscalLine>,
+        /** Сколько кэшбэка реально легло в цену позиций после пола 1 ₽. */
+        val cashbackKopecks: Long,
+        /** Сколько выгоды комбо реально легло в цену позиций. */
+        val comboKopecks: Long,
+    )
+
+    private data class Unit(val lineIndex: Int, val priceKopecks: Long, val comboGroupId: String?) {
+        var discount: Long = 0L
+    }
+
     /**
      * Раскладывает скидку [split] по позициям корзины в копейках.
-     * Подарок — одна самая дешёвая подходящая единица; остаток (ваучер) — по порядку корзины.
+     *
+     * Порядок: подарок (одна самая дешёвая единица до 1 ₽) → ваучер/кэшбэк по порядку →
+     * комбо пропорционально строкам его группы → льгота заказа/остаток по порядку.
+     * Каждая единица остаётся минимум за 1 ₽.
      */
-    fun build(lines: List<CartLine>, split: FiscalSplit): List<FiscalLine> {
-        val plain = lines.map {
-            FiscalLine(it.productUuid, it.name, it.quantity, it.priceRub, null, it.recipe)
-        }
-        if (split.positionDiscountKopecks <= 0L) return plain
+    fun build(lines: List<CartLine>, split: FiscalSplit): List<FiscalLine> =
+        buildWithApplied(lines, split).lines
 
-        // Единицы в копейках: подарок применяется к одной единице, ваучер — к остальным по порядку.
-        data class Unit(val lineIndex: Int, val priceKopecks: Long) { var discount: Long = 0L }
+    fun buildWithApplied(lines: List<CartLine>, split: FiscalSplit): Built {
+        val plain = lines.map {
+            FiscalLine(
+                productUuid = it.productUuid,
+                name = it.name,
+                quantity = it.quantity,
+                unitPrice = it.priceRub,
+                unitPriceWithDiscount = null,
+                recipe = it.recipe,
+                comboGroupId = it.comboGroupId,
+            )
+        }
+        if (split.positionDiscountKopecks <= 0L) return Built(plain, 0L, 0L)
+
+        // Единицы в копейках: скидка применяется к единицам, а не к строкам целиком.
         val units = ArrayList<Unit>()
         lines.forEachIndexed { idx, line ->
             val qty = line.quantity.setScale(0, RoundingMode.DOWN).toInt().coerceAtLeast(1)
             val priceKopecks = DiscountCalc.kopecks(line.priceRub)
-            repeat(qty) { units.add(Unit(idx, priceKopecks)) }
+            repeat(qty) { units.add(Unit(idx, priceKopecks, line.comboGroupId)) }
         }
-        if (units.isEmpty()) return plain
+        if (units.isEmpty()) return Built(plain, 0L, 0L)
 
-        var remaining = split.positionDiscountKopecks
-
-        if (split.giftApplied) {
+        var giftApplied = 0L
+        if (split.giftApplied && split.giftKopecks > 0L) {
             val giftIdx = giftUnitIndex(units.map { it.priceKopecks }, lines)
             if (giftIdx != null) {
                 val unit = units[giftIdx]
-                // Подарок: цена единицы опускается до 1 ₽, но не ниже нуля.
-                val giftDiscount = (unit.priceKopecks - DiscountCalc.GIFT_FISCAL_MIN_KOPECKS).coerceAtLeast(0L)
-                val applied = minOf(giftDiscount, remaining)
-                unit.discount = applied
-                remaining -= applied
+                val room = room(unit)
+                val take = minOf(split.giftKopecks, room)
+                unit.discount += take
+                giftApplied = take
             }
         }
-        // Остаток (ваучер / льгота заказа) — по порядку. Ноль рублей в позиции пробивать нельзя,
-        // поэтому каждая единица остаётся минимум за 1 ₽.
-        for (u in units) {
-            if (remaining <= 0) break
-            val room = (u.priceKopecks - u.discount - DiscountCalc.GIFT_FISCAL_MIN_KOPECKS).coerceAtLeast(0L)
-            if (room <= 0) continue
-            val take = minOf(room, remaining)
-            u.discount += take
-            remaining -= take
-        }
+        // Ваучер и кэшбэк взаимоисключающие; порядок внутри — по строкам корзины.
+        val voucherApplied = allocateSequential(units, split.voucherKopecks)
+        val cashbackApplied = allocateSequential(units, split.cashbackKopecks)
+        val comboApplied = allocateCombo(units, split.comboKopecks)
+        val orderApplied = allocateSequential(units, split.orderBenefitKopecks)
+        // Страховка от расхождения округления/пола: остаток — по порядку.
+        val accounted = giftApplied + voucherApplied + cashbackApplied + comboApplied + orderApplied
+        val leftover = (split.positionDiscountKopecks - accounted).coerceAtLeast(0L)
+        if (leftover > 0L) allocateSequential(units, leftover)
 
-        // Разворачиваем единицы обратно в позиции: скидочные единицы — отдельными строками.
         val out = ArrayList<FiscalLine>(plain.size + 2)
-        lines.forEachIndexed { idx, line ->
+        lines.forEachIndexed { idx, _ ->
             val lineUnits = units.filter { it.lineIndex == idx }
             val full = lineUnits.filter { it.discount == 0L }.size
             if (full > 0) {
@@ -209,19 +245,60 @@ object FiscalLines {
                 )
             }
         }
-        return out
+        return Built(out, cashbackApplied, comboApplied)
     }
 
     /** Сумма к оплате по позициям, копейки. Должна совпадать с тем, что покажет касса. */
     fun payableKopecks(list: List<FiscalLine>): Long =
         list.fold(0L) { acc, l -> acc + DiscountCalc.kopecks(l.total()) }
 
+    private fun room(unit: Unit): Long =
+        (unit.priceKopecks - unit.discount - DiscountCalc.GIFT_FISCAL_MIN_KOPECKS).coerceAtLeast(0L)
+
+    private fun allocateSequential(units: List<Unit>, amount: Long): Long {
+        if (amount <= 0L) return 0L
+        var remaining = amount
+        for (unit in units) {
+            if (remaining <= 0L) break
+            val take = minOf(room(unit), remaining)
+            if (take <= 0L) continue
+            unit.discount += take
+            remaining -= take
+        }
+        return amount - remaining
+    }
+
+    /**
+     * Комбо: пропорционально ценам единиц одной группы, с добором остатка.
+     * Если комбо-строк в чеке нет (старые данные) — обычный порядок.
+     */
+    private fun allocateCombo(units: List<Unit>, amount: Long): Long {
+        if (amount <= 0L) return 0L
+        val comboUnits = units.filter { it.comboGroupId != null }
+        val targets = comboUnits.ifEmpty { units }
+        var remaining = amount
+        val weight = targets.sumOf { it.priceKopecks.toLong() }
+        if (weight > 0L) {
+            targets.forEachIndexed { index, unit ->
+                if (remaining <= 0L) return@forEachIndexed
+                val share = if (index == targets.lastIndex) remaining else amount * unit.priceKopecks / weight
+                val take = minOf(room(unit), share.coerceAtLeast(0L), remaining)
+                if (take <= 0L) return@forEachIndexed
+                unit.discount += take
+                remaining -= take
+            }
+        }
+        if (remaining > 0L) remaining -= allocateSequential(targets, remaining)
+        if (remaining > 0L) remaining -= allocateSequential(units, remaining)
+        return amount - remaining
+    }
+
     private fun giftUnitIndex(prices: List<Long>, lines: List<CartLine>): Int? {
         // Самая дешёвая единица среди подарочных позиций (не добавки).
         var best: Int? = null
         var bestPrice = Long.MAX_VALUE
         var offset = 0
-        lines.forEachIndexed { idx, line ->
+        lines.forEach { line ->
             val qty = line.quantity.setScale(0, RoundingMode.DOWN).toInt().coerceAtLeast(1)
             if (line.freeEligible && line.optionId == null) {
                 for (k in 0 until qty) {
