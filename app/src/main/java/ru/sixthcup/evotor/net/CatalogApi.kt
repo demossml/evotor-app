@@ -235,6 +235,22 @@ object CatalogApi {
         mergeWithStats(products, payload).first
 
     /**
+     * Товар терминала → серверная запись по тому же приоритету, что у [mergeWithStats]:
+     * uuid → артикул `sc-<id>` → точное имя с объёмом → нормализованное имя.
+     *
+     * Нужен для `productId` конфигурации: витрина могла сматчиться по артикулу или имени,
+     * когда uuid терминала и точки разошлись, и запрос схемы обязан идти по тому же товару.
+     */
+    fun enrichFor(payload: Payload?, product: CatalogProduct): Enrich? {
+        val p = payload ?: return null
+        p.byUuid[product.uuid]?.let { return it }
+        val article = product.article?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+        if (article != null) p.byArticle[article]?.let { return it }
+        p.byNameExact[Names.normalizeExact(product.name)]?.let { return it }
+        return p.byName[Names.normalize(product.name)]
+    }
+
+    /**
      * Склейка серверного каталога с номенклатурой Эвотор.
      *
      * Идентичность (uuid → артикул `sc-<id>`) — единственный источник **скрытия** и **группировки**.

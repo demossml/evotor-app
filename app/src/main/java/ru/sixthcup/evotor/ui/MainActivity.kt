@@ -1735,7 +1735,7 @@ class MainActivity : AppCompatActivity() {
         val gen = ++configGen
         configLoadingUuid = null
         productsLoadingSheet = false
-        val backendId = lastEnrich?.byUuid?.get(p.uuid)?.productId?.takeIf { it > 0 }
+        val backendId = CatalogApi.enrichFor(lastEnrich, p)?.productId?.takeIf { it > 0 }
         val storeUuid = lastEnrich?.storeUuid ?: StoreUuidResolver.peek(this)
         if (backendId == null || storeUuid.isNullOrBlank()) {
             // Backend не опознал товар: подтверждения «схем нет» нет → окно, а не молчаливая продажа.
@@ -2167,19 +2167,23 @@ class MainActivity : AppCompatActivity() {
      * Опция без evotorUuid и с ценой > 0 недоступна — её нельзя провести фискально.
      */
     /**
-     * Схема опций: приоритет — товары Эвотор с метками `#opt=`;
-     * если их нет, берём топпинги из `/api/devices/catalog` (совместимость с текущим каталогом).
+     * backend `productId` по uuid терминала — с fallback по артикулу/имени, как у витрины.
+     * Раньше брали только `byUuid`: товары, сматченные по `sc-<id>`/имени, оставались без схемы.
      */
-    /** backend `productId` по uuid терминала — для короткого meta в журнале. */
-    private fun productIdOf(uuid: String): Int? =
-        lastEnrich?.byUuid?.get(uuid)?.productId?.takeIf { it > 0 }
+    private fun productIdOf(uuid: String): Int? {
+        products.firstOrNull { it.uuid == uuid }?.let { p ->
+            CatalogApi.enrichFor(lastEnrich, p)?.productId?.takeIf { it > 0 }?.let { return it }
+        }
+        return lastEnrich?.byUuid?.get(uuid)?.productId?.takeIf { it > 0 }
+    }
 
     /**
      * Товару нужна серверная configuration: он сопоставлен с сервером или у него есть схемы.
      * Если fetch не удался, такой товар нельзя продавать «по каталогу» (аудит D-02).
      */
     private fun needsConfigFor(p: CatalogProduct): Boolean =
-        p.supportsMods || p.groupId != null || productIdOf(p.uuid) != null
+        p.supportsMods || p.groupId != null ||
+            (CatalogApi.enrichFor(lastEnrich, p)?.productId?.takeIf { it > 0 } != null)
 
     /**
      * Чем товар терминала опознаётся в ответе конфигурации: uuid, серверный id, объём, имя.
@@ -2191,7 +2195,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun volumeRefOf(p: CatalogProduct) = VolumeRef(
         evotorUuid = p.uuid,
-        backendProductId = productIdOf(p.uuid),
+        backendProductId = CatalogApi.enrichFor(lastEnrich, p)?.productId?.takeIf { it > 0 },
         sizeMl = p.sizeMl,
         name = p.name,
     )
