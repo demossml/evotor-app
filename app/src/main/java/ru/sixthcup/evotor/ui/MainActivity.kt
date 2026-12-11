@@ -96,6 +96,7 @@ import ru.sixthcup.evotor.data.DrinkVariants
 import ru.sixthcup.evotor.data.InventoryRepository
 import ru.sixthcup.evotor.data.MenuTabs
 import ru.sixthcup.evotor.data.PendingPayment
+import ru.sixthcup.evotor.data.PhoneSuffix
 import ru.sixthcup.evotor.data.PhoneUtil
 import ru.sixthcup.evotor.data.BonusSpend
 import ru.sixthcup.evotor.data.OrderBenefit
@@ -116,7 +117,6 @@ import ru.sixthcup.evotor.net.LoyaltyApi
 import ru.sixthcup.evotor.net.QueueNumberApi
 import ru.sixthcup.evotor.net.CatalogApi
 import ru.sixthcup.evotor.net.CustomersApi
-import ru.sixthcup.evotor.net.PhoneCardService
 import ru.sixthcup.evotor.net.ProductConfigApi
 import ru.sixthcup.evotor.net.ProductConfigPolicy
 import ru.sixthcup.evotor.net.StoreUuidResolver
@@ -756,8 +756,12 @@ class MainActivity : AppCompatActivity() {
     private fun closeGuestSheet() { guestDialog?.dismiss() }
 
     /**
-     * Бонусная карта по телефону: lookup/register без PWA. Телефон уходит цифрами,
-     * сервер возвращает маску/баланс/процент; register — только после явного consent.
+     * Карта кэшбэка по телефону: 4 последние цифры или полный номер.
+     *
+     * 4 цифры → список клиентов. Хвост у всех матчей одинаковый, поэтому различает
+     * код оператора в `phoneHint` (`+7 999 ••• 45 67`). Один матч выбирается сам,
+     * при нескольких кассир спрашивает гостя. Полный номер → lookup; создание карты —
+     * только явной кнопкой и с согласием. Поиск ничего не создаёт и не меняет.
      */
     private fun showPhoneCardSheet() {
         val dialog = BottomSheetDialog(this)
@@ -765,12 +769,12 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(WHITE)
         }
-        sheetHead(root, "Карта кэшбэка", "Телефон гостя — без PWA") { dialog.dismiss() }
+        sheetHead(root, "Карта кэшбэка", "4 последние цифры или телефон") { dialog.dismiss() }
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), 0, dp(16), dp(16))
         }
-        val scroll = sheetScroll(root, box)
+        sheetScroll(root, box)
 
         val result = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         var busy = false
@@ -783,41 +787,93 @@ class MainActivity : AppCompatActivity() {
             result.addView(banner(text, Kind.WARN, 11f))
         }
 
+        /** lookup/register отдают либо код, либо уже готовый текст — не маскируем второе. */
+        fun profileError(p: CustomersApi.Profile): String = when {
+            p.error == null -> "Не удалось выполнить запрос."
+            p.error == "network" || p.error == "timeout" -> CustomersApi.errorText(0, p.error)
+            p.httpStatus > 0 -> p.error
+            else -> CustomersApi.errorText(0, p.error)
+        }
+
+        fun suffixError(r: CustomersApi.SuffixResult): String =
+            if (r.httpStatus == 404) "Сервер не поддерживает поиск по 4 цифрам. Введите полный номер."
+            else CustomersApi.errorText(r.httpStatus, r.error?.takeIf { it != "http_error" })
+
+        fun selectError(r: CustomersApi.SelectResult): String =
+            if (r.httpStatus == 404) "Клиент не найден. Обновите поиск."
+            else CustomersApi.errorText(r.httpStatus, r.error?.takeIf { it != "http_error" })
+
         val phone = EditText(this).apply {
-            hint = "+7 (900) 123-45-67"
-            setRawInputType(InputType.TYPE_CLASS_PHONE)
+            hint = "4 последние цифры или +7 999 123-45-67"
+            setRawInputType(InputType.TYPE_CLASS_NUMBER)
             isSingleLine = true
             textSize = 13f
             setTextColor(INK)
             setHintTextColor(UiKit.MUTED)
-            imeOptions = EditorInfo.IME_ACTION_GO
+            imeOptions = EditorInfo.IME_ACTION_SEARCH
             background = rounded(WHITE, 11, LINE)
             setPadding(dp(12), 0, dp(12), 0)
         }
-        var phoneMaskLock = false
+        fun inputDigits(): String = PhoneSuffix.digits(phone.text?.toString())
+        val modeHint = TextView(this).apply {
+            textSize = 10f
+            setTextColor(UiKit.MUTED)
+            setPadding(dp(2), dp(4), 0, 0)
+        }
+        fun renderModeHint() {
+            modeHint.text = PhoneSuffix.hint(phone.text?.toString())
+        }
         phone.addTextChangedListener(object : android.text.TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
             override fun afterTextChanged(s: android.text.Editable?) {
-                if (phoneMaskLock) return
-                phoneMaskLock = true
-                try {
-                    // Единственный источник истины — национальные цифры. Префикс +7
-                    // каждый раз отбрасывается, а не попадает в номер.
-                    val national = PhoneUtil.nationalDigits(s?.toString().orEmpty())
-                    val formatted = PhoneUtil.formatDisplay(national)
-                    if (formatted != s?.toString()) {
-                        s?.replace(0, s.length, formatted)
-                    }
-                    // На кассе предсказуемее всегда держать курсор в конце.
+                // Одно поле, только цифры: 4 — суффикс, 10–11 — полный номер.
+                val digits = PhoneSuffix.digits(s?.toString())
+                if (digits != s?.toString()) {
+                    s?.replace(0, s.length, digits)
                     phone.setSelection(phone.text?.length ?: 0)
-                } finally {
-                    phoneMaskLock = false
                 }
+                renderModeHint()
             }
         })
+        renderModeHint()
 
-        fun renderProfile(profile: CustomersApi.Profile, digits: String) {
+        /** Привязка подтверждённой карты: профиль + уже полученный resolve. */
+        fun applyCard(profile: CustomersApi.Profile, resolved: CardInfo, label: String, after: (CardInfo) -> Unit) {
+            val cardCode = profile.cardCode?.trim().orEmpty()
+            if (cardCode.isEmpty()) {
+                showError("Сервер не вернул номер карты. Карта не выдана.")
+                return
+            }
+            val info = resolved.copy(
+                code = cardCode,
+                cardCode = cardCode,
+                cashbackKopecks = profile.balanceKopecks,
+                balanceKopecks = profile.balanceKopecks,
+                effectiveEarnPercent = profile.effectiveEarnPercent,
+                phoneMasked = profile.phoneMasked ?: label,
+                identifiedBy = "PHONE",
+                kind = resolved.kind ?: "code",
+            )
+            // Новый гость не наследует выбор льготы предыдущего.
+            CheckoutChoice.clearCard(this)
+            cardEpoch++
+            CardSession.set(this, info)
+            lastCardCode = cardCode
+            lastCardLabel = profile.phoneMasked ?: label
+            notice = if (info.canRedeem) null else
+                "Карта привязана. Списание бонусов недоступно без подтверждения сервера."
+            noticeKind = if (info.canRedeem) Kind.INFO else Kind.WARN
+            screen = Screen.ORDER
+            safeRender()
+            after(info)
+        }
+
+        /**
+         * Карточка клиента. [resolve] вызывается по кнопке: готовый ответ select или
+         * `LoyaltyApi.resolveByPhone` для полного номера. cardCode — только серверный.
+         */
+        fun renderProfile(profile: CustomersApi.Profile, label: String, resolve: () -> CardInfo?) {
             result.removeAllViews()
             val cardBox = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
@@ -832,7 +888,7 @@ class MainActivity : AppCompatActivity() {
                 setTextColor(UiKit.MUTED)
             })
             cardBox.addView(TextView(this).apply {
-                text = profile.phoneMasked ?: PhoneUtil.masked(digits)
+                text = profile.phoneMasked ?: label
                 textSize = 17f
                 weight(Fonts.STRONG)
                 setTextColor(INK)
@@ -855,56 +911,29 @@ class MainActivity : AppCompatActivity() {
 
             fun bind(after: (CardInfo) -> Unit) {
                 if (busy) return
-                // cardCode — только серверный. Телефон/локальная заглушка сюда не подставляются.
-                val cardCode = profile.cardCode?.trim().orEmpty()
-                if (cardCode.isEmpty()) {
-                    showError("Сервер не вернул номер карты. Карта не выдана.")
-                    return
-                }
                 busy = true
                 result.addView(banner("Проверяем карту…", Kind.INFO, 11f),
                     LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(8) })
                 thread(name = "phone-card-bind") {
-                    // Телефон — отдельный путь resolve: backend сам подтверждает карту
-                    // и возвращает canRedeem. Никаких QR/device-proof от клиента не требуется.
-                    val resolved = LoyaltyApi.resolveByPhone(digits)
+                    val resolved = try { resolve() } catch (t: Throwable) {
+                        Log.w(TAG, "phone_card_bind", t)
+                        null
+                    }
                     runOnUiThread {
                         busy = false
                         if (isFinishing || isDestroyed) return@runOnUiThread
-                        // Сессию создаём только из успешного resolve. При OFFLINE/5xx
-                        // не подставляем локальную карту и не пишем «фейковый» cardCode.
-                        if (resolved.code.isEmpty()) {
+                        // Сессию создаём только из успешного resolve: OFFLINE/5xx не дают карту.
+                        if (resolved == null || resolved.code.isEmpty()) {
                             showError(
-                                if (resolved.freeStatus == "ERROR") {
+                                if (resolved?.freeStatus == "ERROR") {
                                     resolved.note ?: "Карта не найдена на сервере"
                                 } else {
-                                    PhoneCardService.NO_CONNECTION_MESSAGE
+                                    CustomersApi.NO_CONNECTION_MESSAGE
                                 },
                             )
                             return@runOnUiThread
                         }
-                        val info = resolved.copy(
-                            code = cardCode,
-                            cardCode = cardCode,
-                            cashbackKopecks = profile.balanceKopecks,
-                            balanceKopecks = profile.balanceKopecks,
-                            effectiveEarnPercent = profile.effectiveEarnPercent,
-                            phoneMasked = profile.phoneMasked ?: PhoneUtil.masked(digits),
-                            identifiedBy = "PHONE",
-                            kind = resolved.kind ?: "code",
-                        )
-                        // Новый гость не наследует выбор льготы предыдущего.
-                        CheckoutChoice.clearCard(this)
-                        cardEpoch++
-                        CardSession.set(this, info)
-                        lastCardCode = cardCode
-                        lastCardLabel = profile.phoneMasked ?: PhoneUtil.masked(digits)
-                        notice = if (info.canRedeem) null else
-                            "Карта привязана. Списание бонусов недоступно без подтверждения сервера."
-                        noticeKind = if (info.canRedeem) Kind.INFO else Kind.WARN
-                        screen = Screen.ORDER
-                        safeRender()
-                        after(info)
+                        applyCard(profile, resolved, label, after)
                     }
                 }
             }
@@ -922,14 +951,178 @@ class MainActivity : AppCompatActivity() {
             result.addView(actions, LinearLayout.LayoutParams(MATCH, WRAP))
         }
 
-        val consent = android.widget.CheckBox(this).apply {
-            text = "Клиент согласен на обработку номера телефона для бонусной программы 6.7 COFFEE (версия v1)."
-            textSize = 11f
-            setTextColor(INK)
-            setPadding(0, dp(8), 0, dp(4))
+        /** Номер не найден: регистрация только по явному действию и с согласием. */
+        fun renderCreate(digits: String) {
+            result.removeAllViews()
+            result.addView(banner("Номер не найден. Создайте карту с согласием клиента.", Kind.INFO, 11f))
+            val consent = android.widget.CheckBox(this).apply {
+                text = "Клиент согласен на обработку номера телефона для бонусной программы 6.7 COFFEE (версия v1)."
+                textSize = 11f
+                setTextColor(INK)
+                setPadding(0, dp(8), 0, dp(4))
+            }
+            consent.setOnCheckedChangeListener { _, checked -> if (checked) consent.error = null }
+            result.addView(consent, LinearLayout.LayoutParams(MATCH, WRAP))
+            result.addView(btn("Создать карту", "primary") {
+                if (!consent.isChecked) {
+                    consent.error = CustomersApi.CONSENT_MESSAGE
+                    return@btn
+                }
+                if (busy) return@btn
+                busy = true
+                thread(name = "phone-card-register") {
+                    val created = try {
+                        CustomersApi.register(digits, CustomersApi.CONSENT_VERSION)
+                    } catch (t: Throwable) {
+                        Log.w(TAG, "phone_card_register", t)
+                        CustomersApi.Profile(found = false, error = "network")
+                    }
+                    runOnUiThread {
+                        busy = false
+                        if (isFinishing || isDestroyed) return@runOnUiThread
+                        when {
+                            !created.ok -> showError(profileError(created))
+                            created.cardCode.isNullOrBlank() ->
+                                showError("Сервер не вернул номер карты. Карта не выдана.")
+                            else -> renderProfile(created, PhoneUtil.masked(digits)) {
+                                LoyaltyApi.resolveByPhone(digits)
+                            }
+                        }
+                    }
+                }
+            }, LinearLayout.LayoutParams(MATCH, dp(48)).apply { topMargin = dp(8) })
         }
-        consent.setOnCheckedChangeListener { _, checked ->
-            if (checked) consent.error = null
+
+        /** Выбор клиента: сервер ещё раз проверяет суффикс и делает телефонный resolve. */
+        fun selectAndBind(suffix: String, match: CustomersApi.SuffixMatch) {
+            if (busy) return
+            busy = true
+            result.removeAllViews()
+            result.addView(banner("Проверяем карту…", Kind.INFO, 11f))
+            thread(name = "phone-suffix-select") {
+                val picked = try {
+                    CustomersApi.selectSuffix(suffix, match.userId)
+                } catch (t: Throwable) {
+                    Log.w(TAG, "phone_suffix_select", t)
+                    CustomersApi.SelectResult(error = "network")
+                }
+                runOnUiThread {
+                    busy = false
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    val selected = picked.selected
+                    if (picked.error != null || selected == null) {
+                        showError(selectError(picked))
+                        return@runOnUiThread
+                    }
+                    val label = selected.profile.phoneMasked ?: match.phoneHint ?: "•••• $suffix"
+                    renderProfile(selected.profile, label) { selected.loyalty }
+                }
+            }
+        }
+
+        fun renderMatches(suffix: String, matches: List<CustomersApi.SuffixMatch>) {
+            result.removeAllViews()
+            result.addView(TextView(this).apply {
+                text = "Найдено: ${matches.size}. Спросите гостя, какой номер его."
+                textSize = 11f
+                setTextColor(UiKit.MUTED)
+                setPadding(0, 0, 0, dp(8))
+            })
+            matches.forEach { match ->
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(dp(12), dp(10), dp(12), dp(10))
+                    background = rounded(WHITE, 12, LINE)
+                    isClickable = true
+                }
+                val texts = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+                texts.addView(TextView(this).apply {
+                    text = match.phoneHint ?: "•••• $suffix"
+                    textSize = 13f
+                    weight(Fonts.SEMIBOLD)
+                    setTextColor(INK)
+                })
+                match.nickname?.takeIf { it.isNotBlank() }?.let { nick ->
+                    texts.addView(TextView(this).apply {
+                        text = nick
+                        textSize = 10.5f
+                        setTextColor(UiKit.MUTED)
+                    })
+                }
+                row.addView(texts, LinearLayout.LayoutParams(0, WRAP, 1f))
+                row.addView(TextView(this).apply {
+                    text = "Выбрать"
+                    textSize = 11f
+                    weight(Fonts.SEMIBOLD)
+                    setTextColor(BRAND)
+                })
+                row.setOnClickListener { selectAndBind(suffix, match) }
+                result.addView(row, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(6) })
+            }
+        }
+
+        fun searchSuffix(suffix: String) {
+            if (busy) return
+            busy = true
+            result.removeAllViews()
+            result.addView(banner("Ищем по 4 цифрам…", Kind.INFO, 11f))
+            thread(name = "phone-suffix") {
+                val res = try {
+                    CustomersApi.suffix(suffix)
+                } catch (t: Throwable) {
+                    Log.w(TAG, "phone_suffix", t)
+                    CustomersApi.SuffixResult(error = "network")
+                }
+                runOnUiThread {
+                    busy = false
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    when {
+                        res.error != null -> showError(suffixError(res))
+                        // Сервер отдаёт максимум 20 + truncated: дальше уточняем полный номер.
+                        res.truncated || res.matches.size > PhoneSuffix.MAX_MATCHES -> {
+                            result.removeAllViews()
+                            result.addView(banner("Больше 20 совпадений. Введите полный номер телефона.", Kind.WARN, 11f))
+                        }
+                        res.matches.isEmpty() -> {
+                            result.removeAllViews()
+                            result.addView(
+                                banner("Номер с такими последними цифрами не найден. Введите полный номер или создайте карту.", Kind.INFO, 11f),
+                            )
+                        }
+                        else -> {
+                            val only = PhoneSuffix.autoSelect(res.matches)
+                            if (only != null) selectAndBind(suffix, only) else renderMatches(suffix, res.matches)
+                        }
+                    }
+                }
+            }
+        }
+
+        fun searchFull(digits: String) {
+            if (busy) return
+            busy = true
+            result.removeAllViews()
+            result.addView(banner("Ищем карту…", Kind.INFO, 11f))
+            thread(name = "phone-card-lookup") {
+                val found = try {
+                    CustomersApi.lookup(digits)
+                } catch (t: Throwable) {
+                    Log.w(TAG, "phone_card_lookup", t)
+                    CustomersApi.Profile(found = false, error = "network")
+                }
+                runOnUiThread {
+                    busy = false
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    when {
+                        !found.ok -> showError(profileError(found))
+                        found.found -> renderProfile(found, PhoneUtil.masked(digits)) {
+                            LoyaltyApi.resolveByPhone(digits)
+                        }
+                        else -> renderCreate(digits)
+                    }
+                }
+            }
         }
 
         fun hidePhoneKeyboard() {
@@ -938,63 +1131,35 @@ class MainActivity : AppCompatActivity() {
             phone.clearFocus()
         }
 
-        fun search() {
-            if (busy) return
-            val national = PhoneUtil.nationalDigits(phone.text?.toString().orEmpty())
-            if (!PhoneUtil.isComplete(national)) {
-                showError("Введите российский номер: +7 и 10 цифр.")
-                return
-            }
-            if (!consent.isChecked) {
-                consent.error = PhoneCardService.CONSENT_MESSAGE
-                showError(PhoneCardService.CONSENT_MESSAGE)
-                scroll.post { scroll.smoothScrollTo(0, consent.top.coerceAtLeast(0)) }
-                consent.requestFocus()
-                return
-            }
-            val digits = PhoneUtil.toApiDigits(national)
-            val epoch = cardEpoch
-            busy = true
-            result.removeAllViews()
-            result.addView(banner("Ищем карту…", Kind.INFO, 11f))
-            thread(name = "phone-card-lookup-register") {
-                val outcome = PhoneCardService().findOrCreate(digits, consent = true)
-                runOnUiThread {
-                    busy = false
-                    if (isFinishing || isDestroyed) return@runOnUiThread
-                    if (epoch != cardEpoch) return@runOnUiThread
-                    hidePhoneKeyboard()
-                    when (outcome) {
-                        is PhoneCardService.Result.Profile -> renderProfile(outcome.profile, digits)
-                        is PhoneCardService.Result.Error -> showError(outcome.message)
-                    }
-                }
-            }
-        }
-
-        // Один и тот же путь для кнопки и действия IME «Готово/Найти».
         fun submit() {
+            if (busy) return
             hidePhoneKeyboard()
-            search()
+            val digits = inputDigits()
+            when (PhoneSuffix.mode(digits)) {
+                PhoneSuffix.Mode.SUFFIX -> searchSuffix(digits)
+                PhoneSuffix.Mode.PHONE -> searchFull(PhoneUtil.toApiDigits(digits))
+                else -> showError("Введите 4 последние цифры или полный номер (10–11 цифр).")
+            }
         }
 
-        val find = btn("Найти / Выдать карту", "primary") { submit() }
+        val find = btn("Найти", "primary") { submit() }
         phone.setOnEditorActionListener { _, actionId, _ ->
-            if (actionId == EditorInfo.IME_ACTION_GO ||
+            if (actionId == EditorInfo.IME_ACTION_SEARCH ||
+                actionId == EditorInfo.IME_ACTION_GO ||
                 actionId == EditorInfo.IME_ACTION_DONE ||
-                actionId == EditorInfo.IME_ACTION_SEARCH ||
                 actionId == EditorInfo.IME_NULL
             ) {
                 submit(); true
             } else false
         }
-        // Согласие выше поля: его видно до открытия клавиатуры и после закрытия IME.
-        box.addView(consent, LinearLayout.LayoutParams(MATCH, WRAP))
         box.addView(phone, LinearLayout.LayoutParams(MATCH, dp(50)).apply { topMargin = dp(6) })
+        box.addView(modeHint, LinearLayout.LayoutParams(MATCH, WRAP))
         box.addView(find, LinearLayout.LayoutParams(MATCH, dp(48)).apply { topMargin = dp(10) })
         box.addView(result, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(12) })
-        box.addView(noteRow("Телефон нужен только для бонусной карты. Процент начисления задаёт сервер — бариста его не меняет."),
-            LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(14) })
+        box.addView(
+            noteRow("Поиск по 4 цифрам ничего не меняет. Карта создаётся только по полному номеру и с согласием гостя."),
+            LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(14) },
+        )
 
         Fonts.apply(root)
         dialog.setContentView(root)
