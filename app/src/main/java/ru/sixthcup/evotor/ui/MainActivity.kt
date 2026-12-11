@@ -96,6 +96,7 @@ import ru.sixthcup.evotor.data.DrinkVariants
 import ru.sixthcup.evotor.data.InventoryRepository
 import ru.sixthcup.evotor.data.MenuTabs
 import ru.sixthcup.evotor.data.PendingPayment
+import ru.sixthcup.evotor.data.PhoneConsent
 import ru.sixthcup.evotor.data.PhoneSuffix
 import ru.sixthcup.evotor.data.PhoneUtil
 import ru.sixthcup.evotor.data.BonusSpend
@@ -774,7 +775,7 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), 0, dp(16), dp(16))
         }
-        sheetScroll(root, box)
+        val scroll = sheetScroll(root, box)
 
         val result = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         var busy = false
@@ -802,6 +803,15 @@ class MainActivity : AppCompatActivity() {
         fun selectError(r: CustomersApi.SelectResult): String =
             if (r.httpStatus == 404) "Клиент не найден. Обновите поиск."
             else CustomersApi.errorText(r.httpStatus, r.error?.takeIf { it != "http_error" })
+
+        // Согласие нужно только для полного номера и выпуска карты; 4 цифры — без него.
+        val consent = android.widget.CheckBox(this).apply {
+            text = "Клиент согласен на обработку номера телефона для бонусной программы 6.7 COFFEE (версия v1)."
+            textSize = 11f
+            setTextColor(INK)
+            setPadding(0, dp(8), 0, dp(4))
+        }
+        consent.setOnCheckedChangeListener { _, checked -> if (checked) consent.error = null }
 
         val phone = EditText(this).apply {
             hint = "4 последние цифры или +7 999 123-45-67"
@@ -954,18 +964,12 @@ class MainActivity : AppCompatActivity() {
         /** Номер не найден: регистрация только по явному действию и с согласием. */
         fun renderCreate(digits: String) {
             result.removeAllViews()
-            result.addView(banner("Номер не найден. Создайте карту с согласием клиента.", Kind.INFO, 11f))
-            val consent = android.widget.CheckBox(this).apply {
-                text = "Клиент согласен на обработку номера телефона для бонусной программы 6.7 COFFEE (версия v1)."
-                textSize = 11f
-                setTextColor(INK)
-                setPadding(0, dp(8), 0, dp(4))
-            }
-            consent.setOnCheckedChangeListener { _, checked -> if (checked) consent.error = null }
-            result.addView(consent, LinearLayout.LayoutParams(MATCH, WRAP))
+            result.addView(banner("Номер не найден. Проверьте согласие и создайте карту.", Kind.INFO, 11f))
             result.addView(btn("Создать карту", "primary") {
-                if (!consent.isChecked) {
-                    consent.error = CustomersApi.CONSENT_MESSAGE
+                if (!PhoneConsent.createAllowed(consent.isChecked)) {
+                    consent.error = PhoneConsent.MESSAGE
+                    scroll.post { scroll.smoothScrollTo(0, consent.top.coerceAtLeast(0)) }
+                    consent.requestFocus()
                     return@btn
                 }
                 if (busy) return@btn
@@ -1101,6 +1105,14 @@ class MainActivity : AppCompatActivity() {
 
         fun searchFull(digits: String) {
             if (busy) return
+            // Полный номер — только с согласием: без него даже lookup не уходит.
+            if (!PhoneConsent.fullLookupAllowed(consent.isChecked)) {
+                consent.error = PhoneConsent.MESSAGE
+                showError(PhoneConsent.MESSAGE)
+                scroll.post { scroll.smoothScrollTo(0, consent.top.coerceAtLeast(0)) }
+                consent.requestFocus()
+                return
+            }
             busy = true
             result.removeAllViews()
             result.addView(banner("Ищем карту…", Kind.INFO, 11f))
@@ -1152,12 +1164,13 @@ class MainActivity : AppCompatActivity() {
                 submit(); true
             } else false
         }
+        box.addView(consent, LinearLayout.LayoutParams(MATCH, WRAP))
         box.addView(phone, LinearLayout.LayoutParams(MATCH, dp(50)).apply { topMargin = dp(6) })
         box.addView(modeHint, LinearLayout.LayoutParams(MATCH, WRAP))
         box.addView(find, LinearLayout.LayoutParams(MATCH, dp(48)).apply { topMargin = dp(10) })
         box.addView(result, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(12) })
         box.addView(
-            noteRow("Поиск по 4 цифрам ничего не меняет. Карта создаётся только по полному номеру и с согласием гостя."),
+            noteRow("4 цифры ищут без согласия. Полный номер и выпуск карты — только с ним."),
             LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(14) },
         )
 

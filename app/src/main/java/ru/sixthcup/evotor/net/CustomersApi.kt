@@ -17,7 +17,6 @@ object CustomersApi {
 
     /** Версия согласия на обработку телефона; требует backend. */
     const val CONSENT_VERSION = "v1"
-    const val CONSENT_MESSAGE = "Отметьте согласие на обработку номера."
     const val NO_CONNECTION_MESSAGE = "Нет связи с сервером, карту сейчас выдать нельзя"
 
     /** Кандидат из поиска по 4 цифрам: полного телефона и карты здесь нет by design. */
