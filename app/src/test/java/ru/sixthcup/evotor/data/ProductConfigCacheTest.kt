@@ -64,21 +64,48 @@ class ProductConfigCacheTest {
         assertEquals(store, cfg.getString("storeUuid"))
     }
 
-    // Этап 2: устаревшая запись кэша не должна считаться достоверной конфигурацией.
     @Test
-    fun `stale cache record is not fresh`() {
+    fun `stale cache record is not fresh but still usable within hard limit`() {
         val now = 1_800_000_000_000L
         assertTrue(ProductConfigCache.isFresh(now, now))
         assertTrue(ProductConfigCache.isFresh(now - ProductConfigCache.MAX_AGE_MS, now))
         assertTrue(
-            "граница TTL включительно",
-            ProductConfigCache.isFresh(now - ProductConfigCache.MAX_AGE_MS, now),
-        )
-        assertTrue(
-            "на 1 мс старше TTL — уже не годна",
+            "на 1 мс старше soft TTL — не fresh",
             !ProductConfigCache.isFresh(now - ProductConfigCache.MAX_AGE_MS - 1, now),
         )
+        assertTrue(
+            "stale ещё usable для UI",
+            ProductConfigCache.isUsable(now - ProductConfigCache.MAX_AGE_MS - 1, now),
+        )
+        assertEquals(ProductConfigCache.Age.STALE, ProductConfigCache.ageOf(now - ProductConfigCache.MAX_AGE_MS - 1, now))
+        assertEquals(ProductConfigCache.Age.FRESH, ProductConfigCache.ageOf(now, now))
+        assertTrue(
+            "старше hard TTL — не usable",
+            !ProductConfigCache.isUsable(now - ProductConfigCache.HARD_MAX_AGE_MS - 1, now),
+        )
+        assertEquals(ProductConfigCache.Age.MISS, ProductConfigCache.ageOf(now - ProductConfigCache.HARD_MAX_AGE_MS - 1, now))
         assertTrue("нет времени записи — не годна", !ProductConfigCache.isFresh(0L, now))
+        // Граница жёсткого потолка включительно — запись ещё используется.
+        assertTrue(ProductConfigCache.isUsable(now - ProductConfigCache.HARD_MAX_AGE_MS, now))
+        assertEquals(ProductConfigCache.Age.STALE, ProductConfigCache.ageOf(now - ProductConfigCache.HARD_MAX_AGE_MS, now))
+        assertEquals(ProductConfigCache.Age.MISS, ProductConfigCache.ageOf(0L, now))
+    }
+
+    @Test
+    fun `manual catalog refresh makes even a fresh config stale`() {
+        val now = 1_800_000_000_000L
+        val savedAt = now - 60_000L // минуту назад — по мягкому TTL ещё FRESH
+        assertEquals(ProductConfigCache.Age.FRESH, ProductConfigCache.ageOf(savedAt, now))
+        assertEquals(
+            "после «Обновить» схема перечитывается с сервера",
+            ProductConfigCache.Age.STALE,
+            ProductConfigCache.ageOf(savedAt, now, freshSince = now),
+        )
+        // Запись, сохранённая уже после «Обновить», снова свежая.
+        assertEquals(
+            ProductConfigCache.Age.FRESH,
+            ProductConfigCache.ageOf(now, now, freshSince = now - 1_000L),
+        )
     }
 
     // АУДИТ Q4: схема берётся строго для своего объёма, без подстановки чужой

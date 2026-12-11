@@ -19,6 +19,11 @@ data class CartLine(
     /** Какой комбо-набор (`Combos.id`) описывает группу. */
     val comboId: String? = null,
     /**
+     * Серверное комбо (`ComboOffer.id`, `combos[]` каталога): строка = одна позиция в чеке
+     * с uuid комбо. Не смешивать с legacy-группой [comboGroupId]/[comboId].
+     */
+    val comboOfferId: Int? = null,
+    /**
      * `Topping.id`, если строка — платная добавка из схемы каталога.
      * Нужен, чтобы перед «В чек» сверить опцию с последним каталогом (наличие, available, evotorUuid).
      */
@@ -123,6 +128,7 @@ object Cart {
                 .put("n", l.name).put("p", l.priceRub.toPlainString())
                 .put("q", l.quantity.toPlainString()).put("r", l.recipe ?: JSONObject.NULL).put("f", l.freeEligible)
                 .put("cg", l.comboGroupId ?: JSONObject.NULL).put("ci", l.comboId ?: JSONObject.NULL)
+                .put("co", l.comboOfferId ?: JSONObject.NULL)
                 .put("oi", l.optionId ?: JSONObject.NULL)
                 .put("ms", l.fromMilkScheme)
                 .put("ch", l.choiceLabel ?: JSONObject.NULL).put("ct", l.choiceTitle ?: JSONObject.NULL))
@@ -136,6 +142,7 @@ object Cart {
             freeEligible = o.optBoolean("f"), cartKey = o.optString("k", o.getString("u")),
             comboGroupId = if (o.isNull("cg")) null else o.getString("cg"),
             comboId = if (o.isNull("ci")) null else o.getString("ci"),
+            comboOfferId = if (!o.has("co") || o.isNull("co")) null else o.optInt("co").takeIf { it > 0 },
             optionId = if (o.isNull("oi")) null else o.optInt("oi").takeIf { it > 0 },
             fromMilkScheme = o.optBoolean("ms", false),
             choiceLabel = if (o.isNull("ch")) null else o.optString("ch").takeIf { it.isNotBlank() },
@@ -194,6 +201,66 @@ object Cart {
         lines.entries.filter { it.value.comboGroupId == groupId }.map { it.key }.forEach { lines.remove(it) }
         save()
     }
+
+    /**
+     * Строка серверного комбо: одна позиция в чеке с uuid комбо, компоненты не раскладываются.
+     * `false` — комбо не готово фискально (нет uuid комбо/компонента).
+     */
+    fun addCombo(offer: ComboOffer, qty: Int = 1): Boolean {
+        if (!offer.isFiscalReady || qty <= 0) return false
+        add(
+            CartLine(
+                productUuid = offer.evotorUuid!!,
+                name = offer.name,
+                priceRub = offer.priceRub,
+                quantity = BigDecimal.valueOf(qty.toLong()),
+                cartKey = "combo:${offer.id}",
+                comboOfferId = offer.id,
+            ),
+        )
+        return true
+    }
+
+    /**
+     * Заменить потреблённые строки корзины одной строкой комбо.
+     *
+     * [consumed] — `lineId → qty` из [ComboEngine.linesConsumed]: строка с остатком
+     * уменьшается, а не исчезает целиком. Проверка полная до любых изменений:
+     * при нехватке корзина остаётся как была.
+     */
+    fun replaceWithCombo(consumed: Map<String, Int>, offer: ComboOffer): Boolean {
+        if (!offer.isFiscalReady || consumed.isEmpty()) return false
+        for ((lineId, take) in consumed) {
+            val line = lines[lineId] ?: return false
+            if (take <= 0 || line.quantity < BigDecimal.valueOf(take.toLong())) return false
+        }
+        for ((lineId, take) in consumed) {
+            val line = lines.getValue(lineId)
+            val left = line.quantity.subtract(BigDecimal.valueOf(take.toLong()))
+            if (left.signum() <= 0) lines.remove(lineId) else lines[lineId] = line.copy(quantity = left)
+        }
+        addCombo(offer)
+        save()
+        return true
+    }
+
+    /**
+     * Корзина в терминах [ComboEngine]: строки-компоненты, без самих комбо и без добавок.
+     * [productIdOf] подставляет backend `productId` по uuid (из enrich), если он известен.
+     */
+    fun toAtoms(productIdOf: (String) -> Int? = { null }): List<ComboEngine.CartAtom> =
+        lines.values.asSequence()
+            .filter { it.comboOfferId == null && it.optionId == null && it.quantity.signum() > 0 }
+            .map {
+                ComboEngine.CartAtom(
+                    lineId = it.cartKey,
+                    productId = productIdOf(it.productUuid),
+                    evotorUuid = it.productUuid,
+                    qty = it.quantity.toInt(),
+                )
+            }
+            .filter { it.qty > 0 }
+            .toList()
 
     /**
      * Позиции, которые могут стать подарком: напиток с флагом и не добавка

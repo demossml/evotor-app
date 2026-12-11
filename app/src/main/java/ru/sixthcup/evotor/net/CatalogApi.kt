@@ -4,6 +4,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 import ru.sixthcup.evotor.BuildConfig
 import ru.sixthcup.evotor.data.CatalogProduct
+import ru.sixthcup.evotor.data.ComboJson
+import ru.sixthcup.evotor.data.ComboOffer
 import ru.sixthcup.evotor.data.FoodRules
 import ru.sixthcup.evotor.data.Names
 import ru.sixthcup.evotor.data.ProductMarkers
@@ -71,6 +73,11 @@ object CatalogApi {
          * Нет поля (старый backend) — прежний merge-путь.
          */
         val features: Features? = null,
+        /**
+         * `combos[]` — серверные комбо в режиме `single_product` (одна позиция в чеке).
+         * Нет ключа (старый backend) — пустой список, касса работает как раньше.
+         */
+        val combos: List<ComboOffer> = emptyList(),
     )
 
     /** Флаги каталога, которые backend включает по версии кассы. */
@@ -501,6 +508,7 @@ object CatalogApi {
             features = root.optJSONObject("features")?.let { f ->
                 Features(serverCatalog = f.optBoolean("serverCatalog", false))
             },
+            combos = ComboJson.parse(root.optJSONArray("combos")),
         )
     }
 

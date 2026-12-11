@@ -398,7 +398,7 @@ class MainActivity : AppCompatActivity() {
                 // Витрина по умолчанию (PWA-like); карта — chip/sheet, не стартовый экран
                 else -> Screen.ORDER
             }
-            loadProducts()
+            loadProducts(userInitiated = false)
             safeRender()
             Log.i(TAG, "app_start v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) store=${StoreUuidResolver.peek(this)?.take(8)}")
         } catch (e: Throwable) {
@@ -428,6 +428,10 @@ class MainActivity : AppCompatActivity() {
     private var postPayOrder: QueueOrder? = null
     private val cardPollHandler = Handler(Looper.getMainLooper())
     private var catalogAttemptAt = 0L
+    /** Пауза до следующего фонового запроса каталога: 5 мин после успеха, 1 мин после ошибки. */
+    @Volatile private var catalogCooldownMs = CATALOG_REFRESH_MS
+    /** Ручное «Обновить» каталога: конфигурации старше этого момента считаются устаревшими. */
+    private var configFreshSince = 0L
     /** Плашка о происхождении каталога: кэш/пустой ответ сервера. null — данные свежие. */
     private var catalogNote: String? = null
     private var swipeRefresh: SwipeRefreshLayout? = null
@@ -515,8 +519,12 @@ class MainActivity : AppCompatActivity() {
      */
     private fun loadProducts(userInitiated: Boolean = true) {
         val now = System.currentTimeMillis()
-        if (!userInitiated && now - catalogAttemptAt < CATALOG_REFRESH_MS) return
+        if (!userInitiated && now - catalogAttemptAt < catalogCooldownMs) return
         catalogAttemptAt = now
+        catalogCooldownMs = CATALOG_REFRESH_MS
+        // Явное действие (pull-to-refresh / «Повторить»): следующий тап по карточке
+        // перечитает схему с сервера даже при кэше моложе мягкого TTL.
+        if (userInitiated) configFreshSince = now
         val gen = ++catalogGen
         productsLoading = products.isEmpty(); productsError = false
         if (screen == Screen.ORDER) refreshChromeAndRows(false)
@@ -553,6 +561,8 @@ class MainActivity : AppCompatActivity() {
                 if (screen == Screen.ORDER) refreshChromeAndRows(false)
             }
             if (inv == null) {
+                // Локальная номенклатура недоступна — повторим скоро, а не через 5 мин.
+                catalogCooldownMs = CATALOG_RETRY_MS
                 runOnUiThread { swipeRefresh?.isRefreshing = false }
                 Log.e(TAG, "catalog_inventory_failed source=ProductTable")
                 return@thread
@@ -561,6 +571,8 @@ class MainActivity : AppCompatActivity() {
             val res = CatalogApi.fetchDetailed(storeUuid)
             val enrich = res.payload
             if (enrich == null || res.emptyResponse || (enrich.byUuid.isEmpty() && enrich.byName.isEmpty())) {
+                // Сервер не отдал каталог — следующую попытку делаем через минуту.
+                catalogCooldownMs = CATALOG_RETRY_MS
                 runOnUiThread {
                     if (isFinishing || isDestroyed || gen != catalogGen) return@runOnUiThread
                     swipeRefresh?.isRefreshing = false
@@ -1541,6 +1553,10 @@ class MainActivity : AppCompatActivity() {
      */
     private fun openProduct(p: CatalogProduct) {
         if (configLoadingUuid == p.uuid) return // двойной тап по той же карточке
+        // Новое открытие отменяет ответы предыдущей карточки — даже когда сеть не нужна (FRESH кэш).
+        val gen = ++configGen
+        configLoadingUuid = null
+        productsLoadingSheet = false
         val backendId = lastEnrich?.byUuid?.get(p.uuid)?.productId?.takeIf { it > 0 }
         val storeUuid = lastEnrich?.storeUuid ?: StoreUuidResolver.peek(this)
         if (backendId == null || storeUuid.isNullOrBlank()) {
@@ -1571,21 +1587,34 @@ class MainActivity : AppCompatActivity() {
             openProductLegacy(p, "config_skipped reason=no_product_id", allowDirectAdd = false)
             return
         }
-        // Этап A: сначала локальный кэш конфигурации — лист строится полным без сети.
-        // Сеть остаётся фоном и лишь уточняет данные (или подтверждает, что ничего не изменилось).
-        val cachedPair = ProductConfigCache.load(this, storeUuid, backendId)
-        val cachedBefore = cachedPair?.first
-        val cachedAt = cachedPair?.second ?: 0L
+        // Этап A (5.3.37 cache-first): кэш → UI сразу.
+        // FRESH — HTTP configuration на тап не ходим. STALE — UI из кэша, сеть фоном.
+        // MISS — окно с ожиданием + сеть (без молчаливого тапа).
+        val cacheEntry = ProductConfigCache.load(this, storeUuid, backendId, freshSince = configFreshSince)
+        val cachedBefore = cacheEntry?.config
+        val cacheAge = cacheEntry?.age ?: ProductConfigCache.Age.MISS
+        val cachedAt = cacheEntry?.savedAt ?: 0L
+        val networkNeeded = cacheAge != ProductConfigCache.Age.FRESH
         if (cachedBefore != null) {
             pendingConfig = cachedBefore
-            silentAddByUuid[p.uuid] = !cachedBefore.hasChoices
+            // Устаревшая запись годится только для окна: молчаливое добавление по ней запрещено.
+            silentAddByUuid[p.uuid] = cacheAge == ProductConfigCache.Age.FRESH && !cachedBefore.hasChoices
+            configFetch = ConfigDiagnostics.Fetch(
+                productId = backendId,
+                storeUuid = storeUuid,
+                requested = false,
+                httpStatus = 0,
+                unsupported = false,
+                error = null,
+                fromCache = true,
+            )
             sheetDebug = ConfigSheetDebug.State(
                 versionName = BuildConfig.VERSION_NAME,
                 versionCode = BuildConfig.VERSION_CODE,
                 phase = ConfigSheetDebug.Phase.DONE,
                 productId = backendId,
                 storeUuid = storeUuid,
-                requested = true,
+                requested = networkNeeded,
                 fromCache = true,
                 configPresent = true,
                 volumes = cachedBefore.volumes.size,
@@ -1593,8 +1622,9 @@ class MainActivity : AppCompatActivity() {
                 additionOptions = cachedBefore.additions?.byProductId?.values?.sumOf { it.options.size },
                 configErrors = cachedBefore.configErrors,
                 terminalUuid = p.uuid,
+                error = if (cacheAge == ProductConfigCache.Age.STALE) "кэш устарел — фоновое обновление" else null,
             )
-            Log.i(TAG, "config_cache_preloaded product=$backendId volumes=${cachedBefore.volumes.size}")
+            Log.i(TAG, "config_cache_preloaded age=$cacheAge product=$backendId volumes=${cachedBefore.volumes.size}")
             if (pendingConfigFor(p) == null) {
                 Log.w(TAG, "config_not_applied reason=not_matched source=cache product=$backendId")
             }
@@ -1610,21 +1640,31 @@ class MainActivity : AppCompatActivity() {
                 terminalUuid = p.uuid,
             )
         }
+        // Замок двойного тапа: для FRESH снимается короткой задержкой, для сети — по ответу.
+        configLoadingUuid = p.uuid
+        productsLoadingSheet = networkNeeded
         // Лист показываем сразу (при кэше — сразу полный): иначе «тихо ждём» и на кассе
         // выглядит как «ничего не происходит».
-        if (variantModel.hasChoice(p)) {
-            openProductLegacy(
-                p,
-                if (cachedBefore != null) "config_cache_hit" else "config_loading",
-                allowDirectAdd = false,
-            )
-        } else if (cachedBefore != null) {
-            // Кэш подтверждает отсутствие схем — можно добавить сразу, как после ответа сервера.
-            openProductLegacy(p, "config_cache_hit", allowDirectAdd = !cachedBefore.hasChoices)
+        val sheetWhy = when (cacheAge) {
+            ProductConfigCache.Age.FRESH -> "config_cache_fresh"
+            ProductConfigCache.Age.STALE -> "config_cache_stale"
+            ProductConfigCache.Age.MISS -> "config_loading"
         }
-        configLoadingUuid = p.uuid
-        productsLoadingSheet = true
-        val gen = ++configGen
+        if (variantModel.hasChoice(p)) {
+            openProductLegacy(p, sheetWhy, allowDirectAdd = false)
+        } else if (cachedBefore != null) {
+            // Прямое добавление — только по свежему кэшу: устаревшая схема могла скрыть
+            // появившееся обязательное молоко/выбор, поэтому для неё всегда окно.
+            openProductLegacy(p, sheetWhy, allowDirectAdd = !networkNeeded && !cachedBefore.hasChoices)
+        } else {
+            // Кэша нет и один объём: окно с ожиданием, а не молчаливый тап.
+            openProductLegacy(p, "config_loading", allowDirectAdd = false)
+        }
+        if (!networkNeeded) {
+            handler.postDelayed({ if (configLoadingUuid == p.uuid) configLoadingUuid = null }, FRESH_OPEN_LOCK_MS)
+            Log.i(TAG, "config_network_skipped reason=fresh product=$backendId")
+            return
+        }
         thread(name = "product-config") {
             val startedAt = System.currentTimeMillis()
             val res = ProductConfigApi.fetch(backendId, storeUuid)
@@ -2136,6 +2176,10 @@ class MainActivity : AppCompatActivity() {
         var configBlocked = ProductConfigGuard.blockers(
             pendingConfigFor(start), volumeRefOf(start), needsConfig = needsConfigFor(start),
         )
+        // Кэша нет, ответ ещё в пути: честно показываем ожидание вместо «продажа заблокирована, повторите».
+        if (productsLoadingSheet && cfgForSheet == null && configBlocked.isNotEmpty()) {
+            configBlocked = listOf("Загружаю параметры…")
+        }
         val scheme = SheetContract.scheme(variants, lastEnrich, catalogFetchOk)
         Log.i(
             "SC_TOP",
@@ -4738,32 +4782,57 @@ class MainActivity : AppCompatActivity() {
         sendingReceipt = true
         // Выгода комбо должна быть уже записана: её применяет DiscountIntegrationService.
         CheckoutChoice.saveCombo(this, comboDiscountRub())
-        // Номер очереди обязан быть в хранилище ДО печати (PrintExtra срабатывает после оплаты).
-        // Запрос синхронный с коротким таймаутом; ошибка/таймаут — чек печатается без номера.
-        requestQueueNumberBlocking()
-        SellLauncher.openSellReceipt(this, free, spend, cashbackKopecks, voucherId, terminalItems) { outcome ->
-            sendingReceipt = false
-            if (outcome.ok) {
-                // Чек открыт, но оплата не подтверждена: заказ ждёт (PENDING), номер не тратится.
-                markPendingOrder()
-                PendingPayment.set(this)
-                // Уходим на экран Эвотор; по возврату onResume решит: успех → QUEUE, отмена → ORDER+корзина.
-                screen = Screen.ORDER
-            } else {
-                notice = outcome.message
-                noticeKind = Kind.ERROR
-                if (outcome.blockedBeforeSend) {
-                    // Чек не открывался: зарезервированный номер не должен «сгореть» на непродаже.
+        // Номер очереди обязан быть в хранилище ДО печати (PrintExtra срабатывает после оплаты),
+        // но ожидание (≤ QUEUE_NUMBER_WAIT_MS) не держим на главном потоке: кнопка «В чек»
+        // не должна замирать на плохой сети. Корзину фиксируем: пока ждём, кассир мог её изменить.
+        val cartFingerprint = cartStateFingerprint()
+        thread(name = "send-receipt") {
+            requestQueueNumberBlocking()
+            runOnUiThread {
+                if (isFinishing || isDestroyed) {
+                    sendingReceipt = false
+                    return@runOnUiThread
+                }
+                if (cartStateFingerprint() != cartFingerprint) {
+                    // Состав изменился за время ожидания: чек по старому снимку не открываем.
+                    sendingReceipt = false
                     QueueNumberStore.clear(this)
                     SalePrintStore.clear(this)
                     ChoicePrintStore.clear(this)
-                    Log.i(TAG, "receipt_blocked_before_send number_cleared")
+                    notice = "Корзина изменилась — нажмите «В чек» ещё раз."
+                    noticeKind = Kind.WARN
+                    safeRender()
+                    return@runOnUiThread
                 }
-                if (outcome.catalogRefresh) loadProducts(userInitiated = true)
-                if (screen == Screen.ORDER) safeRender()
+                SellLauncher.openSellReceipt(this, free, spend, cashbackKopecks, voucherId, terminalItems) { outcome ->
+                    sendingReceipt = false
+                    if (outcome.ok) {
+                        // Чек открыт, но оплата не подтверждена: заказ ждёт (PENDING), номер не тратится.
+                        markPendingOrder()
+                        PendingPayment.set(this)
+                        // Уходим на экран Эвотор; по возврату onResume решит: успех → QUEUE, отмена → ORDER+корзина.
+                        screen = Screen.ORDER
+                    } else {
+                        notice = outcome.message
+                        noticeKind = Kind.ERROR
+                        if (outcome.blockedBeforeSend) {
+                            // Чек не открывался: зарезервированный номер не должен «сгореть» на непродаже.
+                            QueueNumberStore.clear(this)
+                            SalePrintStore.clear(this)
+                            ChoicePrintStore.clear(this)
+                            Log.i(TAG, "receipt_blocked_before_send number_cleared")
+                        }
+                        if (outcome.catalogRefresh) loadProducts(userInitiated = true)
+                        if (screen == Screen.ORDER) safeRender()
+                    }
+                }
             }
         }
     }
+
+    /** Отпечаток состава корзины: защита от изменений, пока ждём номер очереди вне UI-потока. */
+    private fun cartStateFingerprint(): String =
+        Cart.all().joinToString("|") { "${it.cartKey}:${it.productUuid}:${it.quantity}:${it.priceRub}" }
 
     /**
      * Запросить публичный номер заказа у backend **до** открытия чека.
@@ -6505,8 +6574,12 @@ class MainActivity : AppCompatActivity() {
     private companion object {
         const val TAG = "SixthCup"
         const val GROUP_COMBOS = "@combos"
-        /** Фоновое обновление каталога — не чаще раза в минуту (п.6 контракта). */
-        const val CATALOG_REFRESH_MS = 60 * 1000L
+        /** Фоновое обновление каталога (onResume) — не чаще 5 мин; ручной refresh без гейта. */
+        const val CATALOG_REFRESH_MS = 5 * 60 * 1000L
+        /** Быстрый повтор каталога после ошибки: не ждём полные 5 мин на слабой сети. */
+        const val CATALOG_RETRY_MS = 60 * 1000L
+        /** Замок двойного тапа на плитку, когда сеть не нужна (FRESH кэш конфигурации). */
+        const val FRESH_OPEN_LOCK_MS = 500L
         /** Лимит «можно несколько» для добавок из номенклатуры Эвотор (у них нет maxCount с backend). */
         const val EVOTOR_EXTRA_LIMIT = 99
         /**

@@ -192,6 +192,7 @@ object CatalogCache {
                 features = root.optJSONObject("features")?.let { f ->
                     CatalogApi.Features(serverCatalog = f.optBoolean("serverCatalog", false))
                 },
+                combos = ComboJson.parse(root.optJSONArray("combos")),
             )
         } catch (_: Throwable) {
             null
@@ -269,6 +270,7 @@ object CatalogCache {
                 .put("groupByUuid", groupByUuid)
                 .put("savedAt", System.currentTimeMillis())
                 .put("features", JSONObject().put("serverCatalog", payload.features?.serverCatalog == true))
+                .put("combos", ComboJson.toJson(payload.combos))
             // Настройка вкладок переживает offline-запуск так же, как остальной каталог.
             payload.menu?.let { m ->
                 val order = JSONArray()

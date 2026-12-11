@@ -32,18 +32,43 @@ object ProductConfigCache {
         }
     }
 
-    /** Сутки: более старая запись не считается достоверной — схемы на сервере могли измениться. */
+    /**
+     * Мягкий TTL: запись «желательно обновить», но окно строится и без сети.
+     * Раньше после суток [load] возвращал `null` → касса ждала сеть до 15 с (P0 cache-first).
+     */
     const val MAX_AGE_MS = 24L * 60 * 60 * 1000
 
-    /** Годна ли запись на момент [now]. Старое или битое время — не годна. */
+    /** Жёсткий потолок (30 суток): старше — miss, схему считаем слишком старой. */
+    const val HARD_MAX_AGE_MS = 30L * 24 * 60 * 60 * 1000
+
+    enum class Age { FRESH, STALE, MISS }
+
+    /** [MISS] через [load] не возвращается — тогда `null`. */
+    data class Entry(val config: ProductConfig, val savedAt: Long, val age: Age)
+
     fun isFresh(savedAt: Long, now: Long): Boolean = savedAt > 0L && now - savedAt <= MAX_AGE_MS
+
+    fun isUsable(savedAt: Long, now: Long): Boolean =
+        savedAt > 0L && now - savedAt <= HARD_MAX_AGE_MS
+
+    /**
+     * @param freshSince ручное «Обновить» каталога: записи старше этого момента считаются
+     * устаревшими, даже если им меньше мягкого TTL. 0 — принудительного обновления не было.
+     */
+    fun ageOf(savedAt: Long, now: Long, freshSince: Long = 0L): Age = when {
+        !isUsable(savedAt, now) -> Age.MISS
+        savedAt < freshSince -> Age.STALE
+        isFresh(savedAt, now) -> Age.FRESH
+        else -> Age.STALE
+    }
 
     fun load(
         ctx: Context,
         storeUuid: String,
         productId: Int,
         now: Long = System.currentTimeMillis(),
-    ): Pair<ProductConfig, Long>? = try {
+        freshSince: Long = 0L,
+    ): Entry? = try {
         val f = file(ctx, storeUuid, productId)
         if (!f.isFile || f.length() == 0L) {
             Log.i(TAG, "config_cache_miss reason=no_file product=$productId")
@@ -58,11 +83,15 @@ object ProductConfigCache {
                     Log.w(TAG, "config_cache_miss reason=parse_failed product=$productId")
                     null
                 }
-                !isFresh(savedAt, now) -> {
-                    Log.i(TAG, "config_cache_miss reason=stale product=$productId ageMs=${now - savedAt}")
+                !isUsable(savedAt, now) -> {
+                    Log.i(TAG, "config_cache_miss reason=too_old product=$productId ageMs=${now - savedAt}")
                     null
                 }
-                else -> parsed to savedAt
+                else -> {
+                    val age = ageOf(savedAt, now, freshSince)
+                    Log.i(TAG, "config_cache_hit age=$age product=$productId ageMs=${now - savedAt}")
+                    Entry(parsed, savedAt, age)
+                }
             }
         }
     } catch (e: Throwable) {
