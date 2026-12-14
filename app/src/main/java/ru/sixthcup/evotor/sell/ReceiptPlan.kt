@@ -49,6 +49,8 @@ object ReceiptPlan {
         val skippedSynthetic: Int,
         /** uuid, у которых цена терминала разошлась с ценой корзины. */
         val priceMismatch: List<String>,
+        /** uuid, у которых в номенклатуре терминала нет цены: продавать по цене корзины нельзя. */
+        val missingPrice: List<String> = emptyList(),
     )
 
     fun plan(fiscalLines: List<FiscalLine>, terminal: (String) -> TerminalItem?): Result {
@@ -56,6 +58,7 @@ object ReceiptPlan {
         val missing = ArrayList<MissingProduct>(2)
         var skippedSynthetic = 0
         val mismatch = ArrayList<String>(2)
+        val missingPrice = ArrayList<String>(2)
 
         for (line in fiscalLines) {
             if (line.productUuid.isBlank() || !Cart.isSellable(line.productUuid)) {
@@ -71,10 +74,15 @@ object ReceiptPlan {
                 continue
             }
             val terminalPrice = item.price
-            if (terminalPrice != null && terminalPrice.compareTo(line.unitPrice) != 0) {
+            if (terminalPrice == null) {
+                // Цена корзины не является фискальной ценой терминала: не подменяем молча.
+                if (missingPrice.none { it == line.productUuid }) missingPrice.add(line.productUuid)
+                continue
+            }
+            if (terminalPrice.compareTo(line.unitPrice) != 0) {
                 mismatch.add(line.productUuid)
             }
-            val price = terminalPrice ?: line.unitPrice
+            val price = terminalPrice
             val discounted = line.unitPriceWithDiscount
                 ?.takeIf { it > BigDecimal.ZERO && it < price }
             positions.add(
@@ -87,7 +95,7 @@ object ReceiptPlan {
                 ),
             )
         }
-        return Result(positions, missing, skippedSynthetic, mismatch)
+        return Result(positions, missing, skippedSynthetic, mismatch, missingPrice)
     }
 
     /**
@@ -120,6 +128,14 @@ object ReceiptPlan {
      */
     fun blockReason(result: Result): String? {
         if (result.missing.isNotEmpty()) return missingMessage(result.missing)
+        if (result.missingPrice.isNotEmpty()) {
+            return "У товара нет цены в Эвоторе (${result.missingPrice.distinct().joinToString()}). " +
+                "Обновите каталог/номенклатуру и повторите продажу."
+        }
+        if (result.priceMismatch.isNotEmpty()) {
+            return "Цена товара изменилась в Эвоторе (${result.priceMismatch.distinct().joinToString()}). " +
+                "Обновите каталог и повторите продажу."
+        }
         if (result.skippedSynthetic > 0) {
             return "В чеке есть позиция без товара Эвотор — удалите её из корзины."
         }

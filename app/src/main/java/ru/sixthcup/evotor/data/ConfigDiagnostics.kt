@@ -70,6 +70,21 @@ object ConfigDiagnostics {
     }
 
     /**
+     * Почему серверная схема не получена — для плашки в окне товара. Продажу это
+     * не блокирует, но причина должна быть видна без logcat.
+     */
+    fun unknownReason(fetch: Fetch): String = when {
+        fetch.productId == null || fetch.productId <= 0 ->
+            "товар не сопоставлен с сервером (нет productId)"
+        fetch.storeUuid.isNullOrBlank() -> "не определён UUID точки"
+        !fetch.requested -> "запрос схемы не выполнялся"
+        fetch.unsupported -> "сервер не отдаёт конфигурацию товара (HTTP 404)"
+        fetch.error != null ->
+            errorText(fetch.error) ?: "сервер недоступен (${fetch.error})"
+        else -> "конфигурация не применилась к этому товару — обновите каталог"
+    }
+
+    /**
      * Подсказка под блоком объёма. `null` — всё на месте, ничего писать не нужно.
      */
     fun hint(fetch: Fetch, view: View): String? {

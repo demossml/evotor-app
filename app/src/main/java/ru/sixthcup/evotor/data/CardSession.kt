@@ -72,7 +72,7 @@ object CardSession {
             .put("freeUsed", info.freeUsed ?: JSONObject.NULL)
             .put("vouchers", VoucherJson.toJson(info.vouchers))
         ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit()
-            .putString(KEY, o.toString()).putLong(KEY_AT, System.currentTimeMillis()).apply()
+            .putString(KEY, o.toString()).putLong(KEY_AT, System.currentTimeMillis()).commit()
     }
 
     fun get(ctx: Context): CardInfo? {
@@ -112,7 +112,7 @@ object CardSession {
     }
 
     fun clear(ctx: Context) {
-        ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit().clear().apply()
+        ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit().clear().commit()
     }
 
     /** Данные карты устарели (перезапрос не удался) — UI может это показать. */
@@ -122,7 +122,7 @@ object CardSession {
     }
 
     private fun markStale(ctx: Context, stale: Boolean) {
-        ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit().putBoolean(KEY_STALE, stale).apply()
+        ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit().putBoolean(KEY_STALE, stale).commit()
     }
 
     /**

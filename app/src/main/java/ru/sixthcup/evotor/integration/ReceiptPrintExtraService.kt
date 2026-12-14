@@ -45,8 +45,23 @@ class ReceiptPrintExtraService : IntegrationService() {
                 event: PrintExtraRequiredEvent,
                 callback: ActionProcessor.Callback,
             ) {
-                // Печать чека продажи = фискализация прошла. Отмечаем до любых ошибок extra:
-                // это сигнал для mark-paid (аннулированный чек не печатается).
+                // Снимок собираем до callback; очистка и markPrinted — только после того,
+                // как Evotor принял результат. Иначе ошибка/повтор PrintExtra теряла номер,
+                // лояльность и выбор, а mark-paid мог сработать без напечатанного чека.
+                val built = try {
+                    buildResult()
+                } catch (t: Throwable) {
+                    Log.e(TAG, "print_extra_build_failed", t)
+                    Built(PrintExtraRequiredEventResult(emptyList()), null)
+                }
+                var delivered = false
+                try {
+                    callback.onResult(built.result)
+                    delivered = true
+                } catch (t: Throwable) {
+                    Log.e(TAG, "print_extra_callback_failed", t)
+                }
+                if (!delivered) return
                 try {
                     SaleConfirmStore.markPrinted(
                         this@ReceiptPrintExtraService,
@@ -55,31 +70,28 @@ class ReceiptPrintExtraService : IntegrationService() {
                 } catch (t: Throwable) {
                     Log.w(TAG, "sale_confirm_failed", t)
                 }
-                // Ошибка внутри PrintExtra не должна влиять на печать фискального чека:
-                // в любом случае отдаём валидный результат (пустой — если печатать нечего).
-                val result = try {
-                    buildResult()
-                } catch (t: Throwable) {
-                    Log.e(TAG, "print_extra_failed", t)
-                    PrintExtraRequiredEventResult(emptyList())
-                }
                 try {
-                    callback.onResult(result)
+                    built.cleanup?.invoke()
                 } catch (t: Throwable) {
-                    Log.e(TAG, "print_extra_callback_failed", t)
+                    Log.w(TAG, "print_extra_cleanup_failed", t)
                 }
             }
         },
     )
 
-    private fun buildResult(): PrintExtraRequiredEventResult {
+    private data class Built(
+        val result: PrintExtraRequiredEventResult,
+        val cleanup: (() -> Unit)?,
+    )
+
+    private fun buildResult(): Built {
         val number = QueueNumberStore.peek(this)
         val loyalty = SalePrintStore.peek(this)
         val choice = ChoicePrintStore.peek(this)
         val lines = ReceiptPrintText.lines(number, loyalty, choice)
         if (lines.isEmpty()) {
             Log.i(TAG, "print_extra_skip nothing_to_print")
-            return PrintExtraRequiredEventResult(emptyList())
+            return Built(PrintExtraRequiredEventResult(emptyList()), null)
         }
         Log.i(
             TAG,
@@ -87,13 +99,15 @@ class ReceiptPrintExtraService : IntegrationService() {
                 "loyaltyCard=${loyalty?.cardFound ?: false} reward=${loyalty?.rewardApplied ?: false} " +
                 "choiceLines=${choice.size} lines=${lines.size}",
         )
-        // Данные одноразовые: печатаем ровно один раз и освобождаем под следующую продажу.
-        QueueNumberStore.clear(this)
-        SalePrintStore.clear(this)
-        ChoicePrintStore.clear(this)
         val place = PrintExtraPlacePrintGroupTop(printGroupId())
         val printables = lines.map { PrintableText(it) as IPrintable }.toTypedArray()
-        return PrintExtraRequiredEventResult(listOf(SetPrintExtra(place, printables)))
+        val result = PrintExtraRequiredEventResult(listOf(SetPrintExtra(place, printables)))
+        val cleanup: () -> Unit = {
+            QueueNumberStore.clear(this)
+            SalePrintStore.clear(this)
+            ChoicePrintStore.clear(this)
+        }
+        return Built(result, cleanup)
     }
 
     /**

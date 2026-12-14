@@ -73,7 +73,7 @@ object QueueNumberStore {
             .put("expiresAt", number.expiresAt)
             .put("issuedAt", number.issuedAt)
         ctx.applicationContext.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit()
-            .putString(KEY, o.toString()).apply()
+            .putString(KEY, o.toString()).commit()
     }
 
     fun peek(ctx: Context): QueueNumber? = try {
@@ -94,6 +94,6 @@ object QueueNumberStore {
     }
 
     fun clear(ctx: Context) {
-        ctx.applicationContext.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit().remove(KEY).apply()
+        ctx.applicationContext.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit().remove(KEY).commit()
     }
 }

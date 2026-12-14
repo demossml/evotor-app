@@ -70,14 +70,13 @@ class DiscountIntegrationService : IntegrationService() {
                     // иначе gross = 0 и любая скидка обнулялась min(gross) — чек уходил полной суммой.
                     val cartGross = Cart.gross()
                     val gross = if (receiptGross.signum() > 0) receiptGross else cartGross
-                    // Free cup: the cheapest single unit on the receipt (the backend still re-checks it).
+                    // Подарок применяется только к реальным подарочным строкам корзины.
+                    // Нельзя подменять их «самой дешёвой позицией чека»: еда/добавка
+                    // получила бы скидку, которую backend не подтвердит.
                     val cartEligible = Cart.giftEligibleLines().map { it.priceRub }
-                    // Корзина APK недоступна, а чек уже открыт: без подходящих единиц подарок обнулился бы.
-                    // Резерв выдан именно под подарок, поэтому берём самую дешёвую позицию чека.
-                    val eligibleUnitPrices = if (cartEligible.isNotEmpty() || prices.isEmpty()) cartEligible
-                    else prices.map { it.first }.sorted().take(1)
-                    if (cartEligible.isEmpty() && eligibleUnitPrices.isNotEmpty()) {
-                        Log.w("DiscountIntegration", "gift_eligible_fallback cart_empty=true receiptPositions=${prices.size}")
+                    val eligibleUnitPrices = cartEligible
+                    if (cartEligible.isEmpty() && prices.isNotEmpty()) {
+                        Log.w("DiscountIntegration", "gift_eligible_missing cart_empty=true receiptPositions=${prices.size}")
                     }
                     val requestedCb = if (CheckoutChoice.cashback(applicationContext)) CheckoutChoice.cashbackKopecks(applicationContext) else 0L
                     val freeChosen = CheckoutChoice.free(applicationContext)

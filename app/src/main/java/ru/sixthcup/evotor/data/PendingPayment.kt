@@ -12,7 +12,7 @@ object PendingPayment {
     private const val TTL_MS = 30 * 60 * 1000L
 
     fun set(ctx: Context) {
-        ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit().putLong(KEY_AT, System.currentTimeMillis()).apply()
+        ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit().putLong(KEY_AT, System.currentTimeMillis()).commit()
     }
 
     fun active(ctx: Context): Boolean {
@@ -32,5 +32,5 @@ object PendingPayment {
         return at
     }
 
-    fun clear(ctx: Context) { ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit().clear().apply() }
+    fun clear(ctx: Context) { ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit().clear().commit() }
 }

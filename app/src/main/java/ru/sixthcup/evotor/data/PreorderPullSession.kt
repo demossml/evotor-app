@@ -52,6 +52,10 @@ object PreorderPullSession {
         save()
     }
 
+    fun clearIf(id: String?) {
+        if (id != null && orderId == id) clear()
+    }
+
     fun clear() {
         orderId = null
         shortCode = null
@@ -59,9 +63,15 @@ object PreorderPullSession {
         benefit = null
         val c = ctx ?: return
         try {
-            c.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit().clear().apply()
+            c.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit().clear().commit()
         } catch (_: Throwable) {
         }
+    }
+
+    /** Сессия предзаказа жива только пока в корзине есть её строки. */
+    fun clearIfNoCartLines(cartKeys: Collection<String>) {
+        val id = orderId() ?: return
+        if (cartKeys.none { it.startsWith("pre:$id:") }) clear()
     }
 
     private fun save() {
@@ -88,7 +98,7 @@ object PreorderPullSession {
                     .putString(KEY_BENEFIT_TITLE, b.title)
                     .putString(KEY_BENEFIT_RUB, b.amountRub.toPlainString())
             }
-            editor.apply()
+            editor.commit()
         } catch (_: Throwable) {
         }
     }

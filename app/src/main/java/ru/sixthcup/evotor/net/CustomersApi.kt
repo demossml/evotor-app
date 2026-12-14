@@ -73,7 +73,7 @@ object CustomersApi {
     fun suffix(suffix: String): SuffixResult {
         val s = suffix.filter { it.isDigit() }
         if (s.length != 4) return SuffixResult(error = "invalid_suffix")
-        if (DeviceAuthPolicy.blockedError(DeviceHeaders.storeUuid()) != null) {
+        if (DeviceAuthPolicy.blockedError(DeviceHeaders.ensureStoreUuid()) != null) {
             return SuffixResult(error = DeviceAuthPolicy.MISSING_STORE)
         }
         val raw = postJson("suffix", JSONObject().put("suffix", s))
@@ -89,7 +89,7 @@ object CustomersApi {
     fun selectSuffix(suffix: String, userId: Int): SelectResult {
         val s = suffix.filter { it.isDigit() }
         if (s.length != 4 || userId <= 0) return SelectResult(error = "invalid_selection")
-        if (DeviceAuthPolicy.blockedError(DeviceHeaders.storeUuid()) != null) {
+        if (DeviceAuthPolicy.blockedError(DeviceHeaders.ensureStoreUuid()) != null) {
             return SelectResult(error = DeviceAuthPolicy.MISSING_STORE)
         }
         val raw = postJson("suffix/select", JSONObject().put("suffix", s).put("userId", userId))
@@ -103,7 +103,7 @@ object CustomersApi {
         if (!PhoneUtil.isValid(normalized)) {
             return Profile(found = false, error = "invalid_phone")
         }
-        if (DeviceAuthPolicy.blockedError(DeviceHeaders.storeUuid()) != null) {
+        if (DeviceAuthPolicy.blockedError(DeviceHeaders.ensureStoreUuid()) != null) {
             Log.w("CustomersApi", "customers/$path blocked missing_store")
             return Profile(found = false, error = DeviceAuthPolicy.MISSING_STORE)
         }

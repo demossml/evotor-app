@@ -1,6 +1,7 @@
 package ru.sixthcup.evotor.sell
 
 import android.app.Activity
+import android.os.Looper
 import android.util.Log
 import ru.evotor.framework.core.IntegrationManagerCallback
 import ru.evotor.framework.core.IntegrationManagerFuture
@@ -59,11 +60,20 @@ object SellLauncher {
          * `null` — искать в терминале здесь (старое поведение).
          */
         preflight: Map<String, ProductItem.Product>? = null,
+        /** Уже прочитанный черновик чека из фонового preflight; не вызываем ReceiptApi на UI. */
+        preflightReceipt: Receipt? = null,
         onDone: (Outcome) -> Unit,
     ) {
+        val deliver: (Outcome) -> Unit = { outcome ->
+            val apply = {
+                if (!activity.isFinishing && !activity.isDestroyed) onDone(outcome)
+            }
+            if (Looper.myLooper() == Looper.getMainLooper()) apply()
+            else activity.runOnUiThread(apply)
+        }
         val lines = Cart.all()
         if (lines.isEmpty()) {
-            onDone(Outcome(false, "Корзина пуста"))
+            deliver(Outcome(false, "Корзина пуста"))
             return
         }
         try {
@@ -72,6 +82,8 @@ object SellLauncher {
             // Предзаказ: если его состав действительно в корзине, заказ несёт своё правило льготы.
             val preorderId = PreorderPullSession.orderId()
             val preorderInCart = preorderId != null && lines.any { it.cartKey.startsWith("pre:$preorderId:") }
+            // В чек уходит только сессия, чьи строки реально лежат в корзине.
+            val preorderForExtra = preorderId?.takeIf { preorderInCart }
             val orderBenefit = if (preorderInCart) PreorderPullSession.benefit() else null
             // Комбо — такая же скидка, как кэшбэк: уходит ценой позиций, а не чековым discount.
             val comboRub = CheckoutChoice.comboRub(activity)
@@ -121,11 +133,11 @@ object SellLauncher {
                 plan.missing.forEach { m ->
                     Log.e("SellLauncher", "position_missing_in_terminal product=${m.productUuid} name=${m.name}")
                 }
-                onDone(
+                deliver(
                     Outcome(
                         ok = false,
                         message = blocked,
-                        catalogRefresh = plan.missing.isNotEmpty(),
+                        catalogRefresh = plan.missing.isNotEmpty() || plan.priceMismatch.isNotEmpty() || plan.missingPrice.isNotEmpty(),
                         blockedBeforeSend = true,
                     ),
                 )
@@ -152,7 +164,7 @@ object SellLauncher {
             }
             if (positionAdds.isEmpty()) {
                 // Недостижимо после blockReason, но чек без позиций открывать нельзя.
-                onDone(Outcome(false, "Корзина пуста"))
+                deliver(Outcome(false, "Корзина пуста"))
                 return
             }
             val card = CardSession.get(activity)
@@ -177,7 +189,7 @@ object SellLauncher {
                             card, freeApplied = false, cashbackKopecks = 0L, queue = queue,
                             voucherId = null,
                             // Предзаказ, состав которого лежит в этом чеке: backend свяжет SELL с заказом.
-                            preorderId = preorderId,
+                            preorderId = preorderForExtra,
                         ),
                     )
                 }
@@ -212,15 +224,15 @@ object SellLauncher {
                             card, extrasFree > 0, extrasCb,
                             queue = queue,
                             voucherId = extrasVoucher.takeIf { it > 0 },
-                            preorderId = preorderId,
+                            preorderId = preorderForExtra,
                         ),
                     )
                 }
                 // Карты нет, но состав предзаказа в чеке: backend должен получить sc.preorder.
-                preorderId != null -> SetExtra(
+                preorderForExtra != null -> SetExtra(
                     CardSession.extras(
                         info = null, freeApplied = false, cashbackKopecks = 0L,
-                        queue = queue, voucherId = null, preorderId = preorderId,
+                        queue = queue, voucherId = null, preorderId = preorderForExtra,
                     ),
                 )
                 else -> null
@@ -235,11 +247,7 @@ object SellLauncher {
 
             // Гонка «проверка в sendReceipt → открытие чека»: между ними до 1.5 с ожидания номера
             // очереди. Если черновик появился за это время, команда дополнит его — фиксируем в лог.
-            val raceReceipt = try {
-                ReceiptApi.getReceipt(activity, Receipt.Type.SELL)
-            } catch (_: Throwable) {
-                null
-            }
+            val raceReceipt = preflightReceipt
             if (raceReceipt != null && raceReceipt.getPositions().isNotEmpty()) {
                 Log.w("SellLauncher", "receipt_race_detected positions=${raceReceipt.getPositions().size}")
             } else if (raceReceipt != null) {
@@ -258,7 +266,7 @@ object SellLauncher {
                                 activity.startActivity(NavigationApi.createIntentForSellReceiptPayment())
                             } catch (e: Throwable) {
                                 Log.e("SellLauncher", "receipt_open_failed ${e.javaClass.simpleName}")
-                                onDone(
+                                deliver(
                                     Outcome(
                                         false,
                                         "Чек открыт, но экран оплаты не запустился. " +
@@ -278,20 +286,20 @@ object SellLauncher {
                                     "extras_written v=2 hasOp=$extrasHasOp free=$extrasFree cb=$extrasCb voucher=$extrasVoucher",
                                 )
                             }
-                            onDone(Outcome(true, "Чек открыт"))
+                            deliver(Outcome(true, "Чек открыт"))
                         } else {
                             CheckoutChoice.clear(activity)
                             ChoicePrintStore.clear(activity)
                             val msg = result?.error?.message ?: "Не удалось открыть чек"
                             Log.e("SellLauncher", "receipt_rejected $msg")
-                            onDone(Outcome(false, msg))
+                            deliver(Outcome(false, msg))
                         }
                     } catch (e: Exception) {
                         CheckoutChoice.clear(activity)
                         ChoicePrintStore.clear(activity)
                         Log.e("SellLauncher", "integration", e)
                         Log.e("SellLauncher", "receipt_error ${e.javaClass.simpleName}")
-                        onDone(Outcome(false, e.message ?: "Integration error"))
+                        deliver(Outcome(false, e.message ?: "Integration error"))
                     }
                 },
             )
@@ -300,7 +308,7 @@ object SellLauncher {
             ChoicePrintStore.clear(activity)
             Log.e("SellLauncher", "openSellReceipt", e)
             Log.e("SellLauncher", "receipt_build_failed ${e.javaClass.simpleName}")
-            onDone(Outcome(false, e.message ?: "OpenSellReceiptCommand failed"))
+            deliver(Outcome(false, e.message ?: "OpenSellReceiptCommand failed"))
         }
     }
 }

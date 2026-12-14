@@ -224,12 +224,13 @@ object OrderApi {
         val started = System.currentTimeMillis()
         // Без UUID точки backend не сможет сверить заказ со store: не отправляем запрос
         // и не создаём иллюзию «очередь пуста / заказа нет».
-        if (DeviceAuthPolicy.blockedError(DeviceHeaders.storeUuid()) != null) {
+        if (DeviceAuthPolicy.blockedError(DeviceHeaders.ensureStoreUuid()) != null) {
             Log.w(TAG, "$method $path blocked missing_store")
             return Result.Err(DeviceAuthPolicy.MISSING_STORE, DeviceAuthPolicy.missingStoreMessage())
         }
+        var conn: HttpURLConnection? = null
         return try {
-            val conn = (URL(BuildConfig.API_BASE_URL.trimEnd('/') + path).openConnection() as HttpURLConnection)
+            conn = (URL(BuildConfig.API_BASE_URL.trimEnd('/') + path).openConnection() as HttpURLConnection)
             conn.requestMethod = if (method == "PATCH") "POST" else method
             if (method == "PATCH") conn.setRequestProperty("X-HTTP-Method-Override", "PATCH")
             conn.connectTimeout = 4000
@@ -240,11 +241,9 @@ object OrderApi {
                 conn.doOutput = true
                 conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
             }
-            // Prefer real PATCH when supported
+            // Prefer real PATCH when supported; fallback POST + X-HTTP-Method-Override уже выше.
             if (method == "PATCH") {
                 try {
-                    val m = conn.javaClass.getMethod("setRequestMethod", String::class.java)
-                    // already set; some stacks need conn.requestMethod = "PATCH"
                     conn.requestMethod = "PATCH"
                 } catch (_: Throwable) {
                 }
@@ -252,7 +251,6 @@ object OrderApi {
             val status = conn.responseCode
             val text = (if (status in 200..299) conn.inputStream else conn.errorStream)
                 ?.bufferedReader()?.use { it.readText() } ?: ""
-            conn.disconnect()
             val o = try {
                 JSONObject(text)
             } catch (_: Throwable) {
@@ -261,15 +259,18 @@ object OrderApi {
             if (status in 200..299 && o.optBoolean("ok")) {
                 Result.Ok(parse(o))
             } else {
-                Log.w(TAG, "$method $path status=$status ms=${System.currentTimeMillis() - started} body=$text")
+                // Никогда не пишем тело ответа: там могут быть карта/телефон/состав заказа.
+                Log.w(TAG, "$method $path status=$status ms=${System.currentTimeMillis() - started} error=${o.optString("error").ifBlank { "http_$status" }}")
                 Result.Err(
                     error = o.optString("error").ifBlank { "http_$status" },
                     message = o.optString("message").ifBlank { "Ошибка сервера ($status)" },
                 )
             }
         } catch (e: Throwable) {
-            Log.e(TAG, "$method $path failed", e)
+            Log.e(TAG, "$method $path failed: ${e.javaClass.simpleName}")
             Result.Err("network", e.message ?: "Нет связи с сервером")
+        } finally {
+            try { conn?.disconnect() } catch (_: Throwable) {}
         }
     }
 }

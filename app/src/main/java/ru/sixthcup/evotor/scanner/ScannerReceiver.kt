@@ -28,6 +28,7 @@ class ScannerReceiver : BroadcastReceiver() {
             Intent(ACTION_INTERNAL_SCAN)
                 .setPackage(context.packageName)
                 .putExtra(EXTRA_CODE, code)
+                .putExtra("internal_token", ScannerHub.internalToken)
         )
     }
 
@@ -49,13 +50,14 @@ class ScannerReceiver : BroadcastReceiver() {
 
         fun extractCode(intent: Intent): String? {
             val b: Bundle = intent.extras ?: return null
-            val values = HashMap<String, String?>(b.size())
-            for (k in b.keySet()) values[k] = b.getString(k)
-            val code = codeFromStrings(values)
-            if (code == null && values.keys.any { it !in KNOWN_KEYS }) {
-                Log.d(TAG, "scan_ignored_unknown_extras keys=${values.keys}")
+            // A-06: из внешнего официального broadcast принимаем только ключ Evotor.
+            // Legacy-ключи оставлены в codeFromStrings для старых сканеров/юнит-тестов,
+            // но не даём произвольному приложению подсунуть barcode/data/code.
+            if (intent.action == ACTION_INTERNAL_SCAN) {
+                return b.getString(EXTRA_CODE)?.trim()?.takeIf { it.isNotEmpty() && it.length <= 4000 }
             }
-            return code
+            if (intent.action != ACTION_SCANNED) return null
+            return b.getString(KEY_OFFICIAL)?.trim()?.takeIf { it.isNotEmpty() && it.length <= 4000 }
         }
 
         /** Только официальный ключ и известные legacy-ключи; любые прочие extras игнорируются. */

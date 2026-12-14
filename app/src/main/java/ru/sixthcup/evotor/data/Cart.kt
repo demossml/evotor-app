@@ -86,7 +86,11 @@ object Cart {
 
     fun count(): Int = lines.values.sumOf { it.quantity.toInt() }
 
-    fun clear() { lines.clear(); save() }
+    fun clear() {
+        lines.clear()
+        save()
+        PreorderPullSession.clearIfNoCartLines(lines.keys)
+    }
 
     /** Запомнить текущий чек как «прошлый» — для кнопки «Повторить» на пустом чеке. */
     fun rememberAsLast() {
@@ -94,7 +98,7 @@ object Cart {
         if (lines.isEmpty()) return
         try {
             c.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit()
-                .putString(KEY_LAST, encode(lines.values.toList()).toString()).apply()
+                .putString(KEY_LAST, encode(lines.values.toList()).toString()).commit()
         } catch (_: Throwable) {
         }
     }
@@ -184,6 +188,7 @@ object Cart {
             matches.forEach { lines.remove(it) }
         }
         save()
+        PreorderPullSession.clearIfNoCartLines(lines.keys)
     }
 
     /** Update a specific cart line; a product UUID remains supported for legacy single-line carts. */
@@ -194,6 +199,7 @@ object Cart {
         if (qty <= BigDecimal.ZERO) lines.remove(key)
         else lines[key] = old.copy(quantity = qty)
         save()
+        PreorderPullSession.clearIfNoCartLines(lines.keys)
     }
 
     /** Удалить всю группу комбо (напиток + выпечка) одним действием. */
@@ -288,7 +294,7 @@ object Cart {
         try {
             c.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit()
                 .putString(KEY, encode(lines.values.toList()).toString())
-                .putLong(KEY_AT, System.currentTimeMillis()).apply()
+                .putLong(KEY_AT, System.currentTimeMillis()).commit()
         } catch (_: Throwable) {
         }
     }
@@ -298,7 +304,7 @@ object Cart {
         try {
             val p = c.getSharedPreferences(PREF, Context.MODE_PRIVATE)
             val s = p.getString(KEY, null) ?: return
-            if (System.currentTimeMillis() - p.getLong(KEY_AT, 0L) > TTL_MS) { p.edit().clear().apply(); return }
+            if (System.currentTimeMillis() - p.getLong(KEY_AT, 0L) > TTL_MS) { p.edit().clear().commit(); return }
             val arr = JSONArray(s)
             for (i in 0 until arr.length()) {
                 val line = decode(arr.getJSONObject(i)) ?: continue

@@ -19,6 +19,7 @@ import ru.sixthcup.evotor.data.Cart
 import ru.sixthcup.evotor.data.InventoryRepository
 import ru.sixthcup.evotor.data.PreorderPull
 import ru.sixthcup.evotor.data.PreorderPuller
+import ru.sixthcup.evotor.data.PreorderPullSession
 import ru.sixthcup.evotor.data.PreorderQueue
 import ru.sixthcup.evotor.net.OrderApi
 import java.math.BigDecimal
@@ -159,7 +160,10 @@ class OrderDetailActivity : AppCompatActivity() {
             eta == "уточняем" -> "Готовим, уточняем"
             else -> "Готов через $eta"
         }
-        cardView.text = if (o.cardId.isNullOrBlank()) "Карта не привязана" else "Карта ${o.cardId} привязана"
+        cardView.text = if (o.cardId.isNullOrBlank()) "Карта не привязана" else {
+            val tail = o.cardId.trim().takeLast(4)
+            "Карта •••• $tail привязана"
+        }
         itemsView.text = o.items.joinToString("\n\n") { i ->
             val head = "• ${i.name} ×${i.quantity} — ${i.unitPriceEstimate} ₽"
             val cfg = i.configText.takeIf { it.isNotBlank() }?.let { "\n  $it" } ?: ""
@@ -276,6 +280,7 @@ class OrderDetailActivity : AppCompatActivity() {
                         busy = false
                         when (r) {
                             is OrderApi.Result.Ok -> {
+                                PreorderPullSession.clearIf(o.id)
                                 Toast.makeText(this, "Заказ отклонён", Toast.LENGTH_SHORT).show()
                                 finish()
                             }

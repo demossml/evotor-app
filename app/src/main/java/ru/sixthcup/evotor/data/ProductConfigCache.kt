@@ -26,7 +26,7 @@ object ProductConfigCache {
         // в офлайне такая позиция блокировалась бы «Нет схемы с сервера».
         if (config.productId <= 0) return
         try {
-            file(ctx, config.storeUuid, config.productId).writeText(toJson(config).toString())
+            AtomicFile.writeText(file(ctx, config.storeUuid, config.productId), toJson(config).toString())
         } catch (e: Throwable) {
             Log.w(TAG, "config_cache_save_failed product=${config.productId}", e)
         }
@@ -39,7 +39,7 @@ object ProductConfigCache {
     const val MAX_AGE_MS = 24L * 60 * 60 * 1000
 
     /** Жёсткий потолок (30 суток): старше — miss, схему считаем слишком старой. */
-    const val HARD_MAX_AGE_MS = 30L * 24 * 60 * 60 * 1000
+    const val HARD_MAX_AGE_MS = 7L * 24 * 60 * 60 * 1000
 
     enum class Age { FRESH, STALE, MISS }
 
@@ -68,13 +68,15 @@ object ProductConfigCache {
         productId: Int,
         now: Long = System.currentTimeMillis(),
         freshSince: Long = 0L,
-    ): Entry? = try {
+    ): Entry? {
+        return try {
         val f = file(ctx, storeUuid, productId)
         if (!f.isFile || f.length() == 0L) {
             Log.i(TAG, "config_cache_miss reason=no_file product=$productId")
             null
         } else {
-            val root = JSONObject(f.readText())
+            val text = AtomicFile.readText(f) ?: return null
+            val root = JSONObject(text)
             val savedAt = root.optLong("savedAt", 0L)
             // Через тот же парсер: кэш и сеть читаются одинаково (productId/storeUuid сверяются).
             val parsed = ProductConfigApi.parse(root.getJSONObject("config").toString(), productId, storeUuid).config
@@ -97,6 +99,7 @@ object ProductConfigCache {
     } catch (e: Throwable) {
         Log.w(TAG, "config_cache_miss reason=read_failed product=$productId", e)
         null
+    }
     }
 
     /** Сериализация конфигурации — без секретов, только то, что пришло с сервера. */
@@ -121,6 +124,7 @@ object ProductConfigCache {
             .put("schemaVersion", c.schemaVersion)
             .put("storeUuid", c.storeUuid)
             .put("productId", c.productId)
+            .put("configHash", c.configHash)
             .put("volumes", volumes)
             .put("configErrors", JSONArray(c.configErrors))
 

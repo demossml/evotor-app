@@ -23,13 +23,13 @@ object SaleConfirmStore {
         if (preorderId.isNullOrBlank()) {
             // Продажа без предзаказа стирает прошлый маркер, чтобы он не «прилип» к следующей.
             // Общую отметку печати пишем всегда: по ней onResume отличает оплату от отмены.
-            editor.clear().putLong(KEY_PRINTED_AT, now).apply()
+            editor.clear().putLong(KEY_PRINTED_AT, now).commit()
             return
         }
         editor.putString(KEY_PREORDER, preorderId)
             .putLong(KEY_AT, now)
             .putLong(KEY_PRINTED_AT, now)
-            .apply()
+            .commit()
     }
 
     /**
@@ -55,6 +55,6 @@ object SaleConfirmStore {
     }
 
     fun clear(ctx: Context) {
-        ctx.applicationContext.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit().clear().apply()
+        ctx.applicationContext.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit().clear().commit()
     }
 }

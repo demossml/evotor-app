@@ -46,7 +46,11 @@ object ThumbLoader {
     private val pool = ThreadPoolExecutor(3, 3, 30, TimeUnit.SECONDS, LinkedBlockingDeque<Runnable>()).apply {
         allowCoreThreadTimeOut(true)
     }
-    private val locks = ConcurrentHashMap<String, Any>()
+    private class LockSlot {
+        val lock = Any()
+        var waiters = 0
+    }
+    private val locks = ConcurrentHashMap<String, LockSlot>()
     private val failed = ConcurrentHashMap<String, Long>()
     @Volatile private var dir: File? = null
 
@@ -78,7 +82,16 @@ object ThumbLoader {
         pool.execute {
             if (req.cancelled) return@execute
             val bmp = try { fetch(u, px) } catch (_: Throwable) { null }
-            if (bmp == null) failed[u] = System.currentTimeMillis() else {
+            if (bmp == null) {
+                if (failed.size > 256) {
+                    val now = System.currentTimeMillis()
+                    val it = failed.entries.iterator()
+                    while (it.hasNext()) {
+                        if (now - it.next().value >= NEG_TTL_MS) it.remove()
+                    }
+                }
+                failed[u] = System.currentTimeMillis()
+            } else {
                 failed.remove(u)
                 try { mem.put(key, bmp) } catch (_: Throwable) {}
             }
@@ -125,15 +138,24 @@ object ThumbLoader {
             file.delete()
         }
         // Один поток качает конкретный URL; остальные ждут и затем берут файл с диска.
-        val lock = locks.getOrPut(url) { Any() }
-        synchronized(lock) {
+        val slot = synchronized(locks) {
+            val s = locks[url] ?: LockSlot().also { locks[url] = it }
+            s.waiters++
+            s
+        }
+        synchronized(slot.lock) {
             try {
                 if (file != null && file.isFile && file.length() > 0) decode(file, px)?.let { return it }
                 val bytes = download(url) ?: return null
                 val master = decodeBytes(bytes, MASTER_PX) ?: return null
                 if (file != null) writeMaster(file, master)
                 return if (px >= master.width && px >= master.height) master else decodeBytesFrom(master, px)
-            } finally { /* лок не удаляем: иначе ожидающие потоки получат другой объект и скачают URL параллельно */ }
+            } finally {
+                synchronized(locks) {
+                    slot.waiters--
+                    if (slot.waiters <= 0 && locks[url] === slot) locks.remove(url)
+                }
+            }
         }
     }
 

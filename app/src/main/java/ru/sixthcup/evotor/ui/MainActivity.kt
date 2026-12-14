@@ -96,6 +96,7 @@ import ru.sixthcup.evotor.data.DrinkVariants
 import ru.sixthcup.evotor.data.InventoryRepository
 import ru.sixthcup.evotor.data.MenuTabs
 import ru.sixthcup.evotor.data.PendingPayment
+import ru.sixthcup.evotor.data.PendingOutbox
 import ru.sixthcup.evotor.data.PhoneConsent
 import ru.sixthcup.evotor.data.PhoneSuffix
 import ru.sixthcup.evotor.data.PhoneUtil
@@ -230,8 +231,11 @@ class MainActivity : AppCompatActivity() {
             // Accept both official ScannedCode and our internal forward.
             val code = when (intent.action) {
                 ScannerReceiver.ACTION_SCANNED -> ScannerReceiver.extractCode(intent).orEmpty().trim()
-                else -> intent.getStringExtra(ScannerReceiver.EXTRA_CODE).orEmpty().trim()
-                    .ifEmpty { ScannerReceiver.extractCode(intent).orEmpty().trim() }
+                ScannerReceiver.ACTION_INTERNAL_SCAN -> {
+                    if (intent.getStringExtra("internal_token") != ScannerHub.internalToken) return
+                    intent.getStringExtra(ScannerReceiver.EXTRA_CODE).orEmpty().trim()
+                }
+                else -> ""
             }
             if (code.isEmpty()) return
             handleScannedCode(code)
@@ -1733,6 +1737,7 @@ class MainActivity : AppCompatActivity() {
         if (configLoadingUuid == p.uuid) return // двойной тап по той же карточке
         // Новое открытие отменяет ответы предыдущей карточки — даже когда сеть не нужна (FRESH кэш).
         val gen = ++configGen
+        configFetch = ConfigDiagnostics.Fetch.none
         configLoadingUuid = null
         productsLoadingSheet = false
         val backendId = CatalogApi.enrichFor(lastEnrich, p)?.productId?.takeIf { it > 0 }
@@ -1762,7 +1767,13 @@ class MainActivity : AppCompatActivity() {
                 },
                 terminalUuid = p.uuid,
             )
-            openProductLegacy(p, "config_skipped reason=no_product_id", allowDirectAdd = false)
+            // Нет productId — серверной схемы у товара быть не может (запросить нечего).
+            // Прямое добавление разрешаем только без локальных опций; иначе окно, но продаваемое.
+            openProductLegacy(
+                p,
+                "config_skipped reason=no_product_id",
+                allowDirectAdd = backendId == null && !p.supportsMods && !variantModel.hasChoice(p),
+            )
             return
         }
         // Этап A (5.3.37 cache-first): кэш → UI сразу.
@@ -1854,6 +1865,13 @@ class MainActivity : AppCompatActivity() {
                 configLoadingUuid = null
                 productsLoadingSheet = false
                 val cfg = res.config ?: cacheFallback
+                if (cfg == null) {
+                    Log.i(
+                        TAG,
+                        "config_unknown product=$backendId status=${res.httpStatus} " +
+                            "reason=${if (res.unsupported) "http_404" else res.error ?: "unknown"}",
+                    )
+                }
                 val hit = cfg?.let { VolumeResolver.resolve(it, volumeRefOf(p)) }
                 sheetDebug = sheetDebug.copy(
                     phase = if (cfg != null || res.httpStatus in 200..299) ConfigSheetDebug.Phase.DONE
@@ -1930,7 +1948,7 @@ class MainActivity : AppCompatActivity() {
                         )
                     }
                     res.unsupported -> {
-                        silentAddByUuid.remove(p.uuid)
+                        silentAddByUuid[p.uuid] = true
                         configFetch = ConfigDiagnostics.Fetch(
                             productId = backendId,
                             storeUuid = storeUuid,
@@ -1940,7 +1958,11 @@ class MainActivity : AppCompatActivity() {
                             error = res.error,
                             fromCache = false,
                         )
-                        deliver("config_unsupported", allowDirectAdd = false, cacheOnly = cacheHit)
+                        deliver(
+                            "config_unsupported_legacy",
+                            allowDirectAdd = !p.supportsMods && !variantModel.hasChoice(p),
+                            cacheOnly = cacheHit,
+                        )
                     }
                     res.noConfiguration -> {
                         val direct = ProductConfigPolicy.silentAddAllowed(res)
@@ -2178,12 +2200,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * Товару нужна серверная configuration: он сопоставлен с сервером или у него есть схемы.
-     * Если fetch не удался, такой товар нельзя продавать «по каталогу» (аудит D-02).
+     * `productId` товара на сервере. `null` — запрашивать configuration не по чему:
+     * серверной схемы у товара быть не может, продажа идёт по каталогу.
      */
-    private fun needsConfigFor(p: CatalogProduct): Boolean =
-        p.supportsMods || p.groupId != null ||
-            (CatalogApi.enrichFor(lastEnrich, p)?.productId?.takeIf { it > 0 } != null)
+    private fun serverProductIdOf(p: CatalogProduct): Int? =
+        CatalogApi.enrichFor(lastEnrich, p)?.productId?.takeIf { it > 0 }
 
     /**
      * Чем товар терминала опознаётся в ответе конфигурации: uuid, серверный id, объём, имя.
@@ -2354,13 +2375,29 @@ class MainActivity : AppCompatActivity() {
         )
         val opts = if (needOpts) optionsFor(start) else OptionPicker.Opts()
         logSheet("item", start, cfgForSheet, needOpts, opts)
-        // Обязательные схемы сервера: пока объём/молоко/добавки не закрыты, в чек нельзя.
+        // Блокируем только то, что сервер реально подтвердил (обязательное молоко, объём и т.п.).
         var configBlocked = ProductConfigGuard.blockers(
-            pendingConfigFor(start), volumeRefOf(start), needsConfig = needsConfigFor(start),
+            pendingConfigFor(start), volumeRefOf(start),
+            serverProductIdOf(start) != null && !configFetch.unsupported,
         )
-        // Кэша нет, ответ ещё в пути: честно показываем ожидание вместо «продажа заблокирована, повторите».
-        if (productsLoadingSheet && cfgForSheet == null && configBlocked.isNotEmpty()) {
+        // Кэша нет, ответ ещё в пути: короткое ожидание, а не блокировка по неизвестной схеме.
+        if (productsLoadingSheet && cfgForSheet == null) {
             configBlocked = listOf("Загружаю параметры…")
+        }
+        // Схему не получили (сеть/404/нет productId): продаём по каталогу, но причину показываем.
+        val unknownConfigNote = if (!productsLoadingSheet && cfgForSheet == null) {
+            serverProductIdOf(start)?.let { pid ->
+                Log.i(
+                    TAG,
+                    "config_unknown product=$pid status=${configFetch.httpStatus} " +
+                        "reason=${configFetch.error ?: "-"}",
+                )
+                "Схема с сервера не получена: " +
+                    ConfigDiagnostics.unknownReason(configFetch) +
+                    if (configFetch.unsupported) ". Legacy-режим: продажа по каталогу." else ". Продажа заблокирована до получения схемы."
+            }
+        } else {
+            null
         }
         val scheme = SheetContract.scheme(variants, lastEnrich, catalogFetchOk)
         Log.i(
@@ -2473,6 +2510,19 @@ class MainActivity : AppCompatActivity() {
             }, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(9) })
         }
 
+        // Схема не получена: продажа не блокируется, но кассир видит причину, а не пустое окно.
+        if (unknownConfigNote != null) {
+            body.addView(TextView(this).apply {
+                text = unknownConfigNote
+                textSize = 11f
+                setTextColor(android.graphics.Color.rgb(0x7A, 0x4A, 0x00))
+                setPadding(dp(9), dp(7), dp(9), dp(7))
+                background = android.graphics.drawable.GradientDrawable().apply {
+                    setColor(android.graphics.Color.rgb(0xFB, 0xF3, 0xE2)); cornerRadius = dp(9).toFloat()
+                }
+            }, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(9) })
+        }
+
         // Панель отладки: видно состав ответа конфигурации сразу при открытии листа (без adb).
         if (ConfigSheetDebug.SHOW_CONFIG_SHEET) {
             val panel = TextView(this).apply {
@@ -2553,8 +2603,9 @@ class MainActivity : AppCompatActivity() {
             val current = picker.selectedVariant ?: start
             val effective = sheetProduct(current, variants)
             configBlocked = ProductConfigGuard.blockers(
-                cfg, volumeRefOf(current), needsConfig = needsConfigFor(current),
-            )
+            cfg, volumeRefOf(current),
+            serverProductIdOf(current) != null && !configFetch.unsupported,
+        )
             val fresh = optionsFor(current)
             picker.rebindOpts(effective, fresh)
             logSheet("item-cfg", current, cfg, needOpts = fresh.milk.isNotEmpty() ||
@@ -2578,8 +2629,9 @@ class MainActivity : AppCompatActivity() {
             logSheet("volume", selected, cfgForVolume, needOptsVolume, newOpts)
             // Схемы привязаны к объёму: у выбранного размера их может не быть — тогда блок.
             configBlocked = ProductConfigGuard.blockers(
-                pendingConfigFor(selected), volumeRefOf(selected), needsConfig = needsConfigFor(selected),
-            )
+            pendingConfigFor(selected), volumeRefOf(selected),
+            serverProductIdOf(selected) != null && !configFetch.unsupported,
+        )
             picker.rebindOpts(selected, newOpts)
             paint()
         }
@@ -2619,11 +2671,22 @@ class MainActivity : AppCompatActivity() {
             val variant = picker.selectedVariant ?: return@setOnClickListener
             // Проверяем заново по факту нажатия: объём мог смениться, конфигурация — обновиться.
             val blocked = ProductConfigGuard.blockers(
-                pendingConfigFor(variant), volumeRefOf(variant), needsConfig = needsConfigFor(variant),
+                pendingConfigFor(variant), volumeRefOf(variant),
+                serverProductIdOf(variant) != null && !configFetch.unsupported,
             ) + picker.blockers()
             if (blocked.isNotEmpty()) {
                 Toast.makeText(this, blocked.first(), Toast.LENGTH_SHORT).show()
                 return@setOnClickListener
+            }
+            // Аудит: продали позицию, для которой серверная схема не была получена.
+            val soldPid = serverProductIdOf(variant)
+            if (soldPid != null && pendingConfigFor(variant) == null) {
+                Log.w(
+                    TAG,
+                    "config_unknown_sold product=$soldPid status=${configFetch.httpStatus} " +
+                        "reason=${configFetch.error ?: if (configFetch.fromCache) "stale_cache" else "-"} " +
+                        "vc=${BuildConfig.VERSION_CODE}",
+                )
             }
             val chosen = picker.chosen()
             if (chosen.isNotEmpty()) {
@@ -2723,7 +2786,8 @@ class MainActivity : AppCompatActivity() {
         )
         val opts = if (needOptsCombo) optionsFor(drinkCard) else OptionPicker.Opts()
         val configBlockedCombo = ProductConfigGuard.blockers(
-            cfgForCombo, volumeRefOf(drinkCard), needsConfig = needsConfigFor(drinkCard),
+            cfgForCombo, volumeRefOf(drinkCard),
+            serverProductIdOf(drinkCard) != null && !configFetch.unsupported,
         )
         logSheet("combo", drinkCard, cfgForCombo, needOptsCombo, opts)
 
@@ -4888,6 +4952,8 @@ class MainActivity : AppCompatActivity() {
 
     /** Защита от двойного нажатия «В чек»: второй вызов, пока первый не завершился, игнорируется. */
     private var sendingReceipt = false
+    /** A-34: поколение preflight; onDestroy отменяет устаревший фоновый результат. */
+    private var preflightGen = 0
 
     /** Один mark-paid на заказ: onResume и повторный возврат не должны дублировать запрос. */
     private val paidInFlight: MutableSet<String> =
@@ -4905,106 +4971,113 @@ class MainActivity : AppCompatActivity() {
             safeRender()
             return
         }
-        // В POS может остаться открытый черновик чека продажи. Пустой черновик — не повод
-        // блокировать продажу: это был тупик «позиции уже в чеке, а чек пуст».
-        // Команда OpenSellReceiptCommand принимает список изменений и дополняет открытый чек.
-        val openSell = try {
-            ReceiptApi.getReceipt(this, Receipt.Type.SELL)
-        } catch (t: Throwable) {
-            Log.w(TAG, "open_receipt_check_failed", t)
-            null
-        }
-        val openPositions = openSell?.getPositions()?.size ?: 0
-        if (openSell != null && openPositions > 0) {
-            Log.w(TAG, "receipt_precheck blocked reason=open_receipt_filled positions=$openPositions")
-            notice = "В Эвоторе уже открыт чек с позициями. Закройте его и повторите."
-            noticeKind = Kind.WARN
-            safeRender()
-            return
-        }
-        if (openSell != null) {
-            // Пустой черновик: отправляем позиции — чек будет дополнен, а не потерян.
-            Log.i(TAG, "receipt_precheck empty_draft=true positions=0")
-        }
-        val issues = ReceiptValidator.validate(Cart.all(), products) { line ->
-            // Строка напитка, у которого активна схема выбора, обязана нести выбор.
-            products.firstOrNull { it.uuid == line.productUuid }?.let { choiceSchemeFor(it) } != null
-        }
-        if (issues.isNotEmpty()) {
-            showReceiptIssues(issues)
-            return
-        }
-        // Номенклатура проверяется ДО резервирования номера очереди и ДО открытия чека:
-        // непродаваемый товар не должен расходовать серверный номер и не даёт частичной продажи.
-        val terminalItems = HashMap<String, ProductItem.Product>()
-        val missing = ArrayList<MissingProduct>()
-        ReceiptPlan.cartUuids(Cart.all()).forEach { uuid ->
-            val item = try {
-                InventoryApi.getProductByUuid(this, uuid) as? ProductItem.Product
+        sendingReceipt = true
+        val preflightId = ++preflightGen
+        val activity = this
+        val cartSnapshot = Cart.all()
+        val productsSnapshot = products
+        // A-04: ReceiptApi и InventoryApi — блокирующие content-provider вызовы Evotor.
+        // Предварительную проверку делаем в фоне; UI-поток только рисует результат.
+        thread(name = "receipt-preflight") {
+            val openSell = try {
+                ReceiptApi.getReceipt(activity, Receipt.Type.SELL)
             } catch (t: Throwable) {
-                Log.w(TAG, "terminal_lookup_failed uuid=$uuid", t)
+                Log.w(TAG, "open_receipt_check_failed", t)
                 null
             }
-            if (item == null) {
-                val name = Cart.all().firstOrNull { it.productUuid == uuid }?.name.orEmpty()
-                missing.add(MissingProduct(uuid, name))
-            } else {
-                terminalItems[uuid] = item
+            val terminalItems = HashMap<String, ProductItem.Product>()
+            val missing = ArrayList<MissingProduct>()
+            ReceiptPlan.cartUuids(cartSnapshot).forEach { uuid ->
+                val item = try {
+                    InventoryApi.getProductByUuid(activity, uuid) as? ProductItem.Product
+                } catch (t: Throwable) {
+                    Log.w(TAG, "terminal_lookup_failed uuid=$uuid", t)
+                    null
+                }
+                if (item == null) {
+                    val name = cartSnapshot.firstOrNull { it.productUuid == uuid }?.name.orEmpty()
+                    missing.add(MissingProduct(uuid, name))
+                } else {
+                    terminalItems[uuid] = item
+                }
             }
-        }
-        if (missing.isNotEmpty()) {
-            Log.e(TAG, "receipt_blocked_missing products=${missing.map { it.productUuid }}")
-            notice = ReceiptPlan.missingMessage(missing)
-            noticeKind = Kind.ERROR
-            loadProducts(userInitiated = true)
-            safeRender()
-            return
-        }
-        sendingReceipt = true
-        // Выгода комбо должна быть уже записана: её применяет DiscountIntegrationService.
-        CheckoutChoice.saveCombo(this, comboDiscountRub())
-        // Номер очереди обязан быть в хранилище ДО печати (PrintExtra срабатывает после оплаты),
-        // но ожидание (≤ QUEUE_NUMBER_WAIT_MS) не держим на главном потоке: кнопка «В чек»
-        // не должна замирать на плохой сети. Корзину фиксируем: пока ждём, кассир мог её изменить.
-        val cartFingerprint = cartStateFingerprint()
-        thread(name = "send-receipt") {
-            requestQueueNumberBlocking()
+            if (preflightId != preflightGen) return@thread
             runOnUiThread {
-                if (isFinishing || isDestroyed) {
+                if (preflightId != preflightGen || isFinishing || isDestroyed) {
                     sendingReceipt = false
                     return@runOnUiThread
                 }
-                if (cartStateFingerprint() != cartFingerprint) {
-                    // Состав изменился за время ожидания: чек по старому снимку не открываем.
+                val openPositions = openSell?.getPositions()?.size ?: 0
+                if (openSell != null && openPositions > 0) {
+                    Log.w(TAG, "receipt_precheck blocked reason=open_receipt_filled positions=$openPositions")
                     sendingReceipt = false
-                    QueueNumberStore.clear(this)
-                    SalePrintStore.clear(this)
-                    ChoicePrintStore.clear(this)
-                    notice = "Корзина изменилась — нажмите «В чек» ещё раз."
+                    notice = "В Эвоторе уже открыт чек с позициями. Закройте его и повторите."
                     noticeKind = Kind.WARN
                     safeRender()
                     return@runOnUiThread
                 }
-                SellLauncher.openSellReceipt(this, free, spend, cashbackKopecks, voucherId, terminalItems) { outcome ->
+                if (openSell != null) {
+                    Log.i(TAG, "receipt_precheck empty_draft=true positions=0")
+                }
+                val issues = ReceiptValidator.validate(cartSnapshot, productsSnapshot) { line ->
+                    productsSnapshot.firstOrNull { it.uuid == line.productUuid }?.let { choiceSchemeFor(it) } != null
+                }
+                if (issues.isNotEmpty()) {
                     sendingReceipt = false
-                    if (outcome.ok) {
-                        // Чек открыт, но оплата не подтверждена: заказ ждёт (PENDING), номер не тратится.
-                        markPendingOrder()
-                        PendingPayment.set(this)
-                        // Уходим на экран Эвотор; по возврату onResume решит: успех → QUEUE, отмена → ORDER+корзина.
-                        screen = Screen.ORDER
-                    } else {
-                        notice = outcome.message
-                        noticeKind = Kind.ERROR
-                        if (outcome.blockedBeforeSend) {
-                            // Чек не открывался: зарезервированный номер не должен «сгореть» на непродаже.
+                    showReceiptIssues(issues)
+                    return@runOnUiThread
+                }
+                if (missing.isNotEmpty()) {
+                    Log.e(TAG, "receipt_blocked_missing products=${missing.map { it.productUuid }}")
+                    sendingReceipt = false
+                    notice = ReceiptPlan.missingMessage(missing)
+                    noticeKind = Kind.ERROR
+                    loadProducts(userInitiated = true)
+                    safeRender()
+                    return@runOnUiThread
+                }
+                // Выгода комбо должна быть уже записана: её применяет DiscountIntegrationService.
+                CheckoutChoice.saveCombo(this, comboDiscountRub())
+                // Корзину фиксируем: пока ждём номер очереди, кассир мог её изменить.
+                val cartFingerprint = cartStateFingerprint()
+                thread(name = "send-receipt") {
+                    requestQueueNumberBlocking()
+                    runOnUiThread {
+                        if (isFinishing || isDestroyed) {
+                            sendingReceipt = false
+                            return@runOnUiThread
+                        }
+                        if (cartStateFingerprint() != cartFingerprint) {
+                            sendingReceipt = false
                             QueueNumberStore.clear(this)
                             SalePrintStore.clear(this)
                             ChoicePrintStore.clear(this)
-                            Log.i(TAG, "receipt_blocked_before_send number_cleared")
+                            notice = "Корзина изменилась — нажмите «В чек» ещё раз."
+                            noticeKind = Kind.WARN
+                            safeRender()
+                            return@runOnUiThread
                         }
-                        if (outcome.catalogRefresh) loadProducts(userInitiated = true)
-                        if (screen == Screen.ORDER) safeRender()
+                        SellLauncher.openSellReceipt(
+                            this, free, spend, cashbackKopecks, voucherId, terminalItems, openSell,
+                        ) { outcome ->
+                            sendingReceipt = false
+                            if (outcome.ok) {
+                                markPendingOrder()
+                                PendingPayment.set(this)
+                                screen = Screen.ORDER
+                            } else {
+                                notice = outcome.message
+                                noticeKind = Kind.ERROR
+                                if (outcome.blockedBeforeSend) {
+                                    QueueNumberStore.clear(this)
+                                    SalePrintStore.clear(this)
+                                    ChoicePrintStore.clear(this)
+                                    Log.i(TAG, "receipt_blocked_before_send number_cleared")
+                                }
+                                if (outcome.catalogRefresh) loadProducts(userInitiated = true)
+                                if (screen == Screen.ORDER) safeRender()
+                            }
+                        }
                     }
                 }
             }
@@ -5058,12 +5131,14 @@ class MainActivity : AppCompatActivity() {
             Log.i(TAG, "preorder_paid_skip reason=inflight order=$orderId")
             return
         }
+        val outboxId = PendingOutbox.enqueueMarkPaid(this, orderId)
         thread(name = "preorder-paid") {
             try {
                 var attempt = 1
                 while (true) {
                     when (val r = OrderApi.markPaid(orderId)) {
                         is OrderApi.Result.Ok -> {
+                            PendingOutbox.remove(this, outboxId)
                             PreorderPullSession.clear()
                             SaleConfirmStore.clear(this)
                             Log.i(TAG, "preorder_paid order=$orderId status=${r.value.status} attempt=$attempt")
@@ -5074,6 +5149,7 @@ class MainActivity : AppCompatActivity() {
                                 // Ответ на предыдущий запрос потерялся, но backend уже принял оплату.
                                 // Это успех по смыслу: снимаем локальный pending и не дублируем SELL.
                                 Log.i(TAG, "preorder_paid_already order=$orderId attempt=$attempt")
+                                PendingOutbox.remove(this, outboxId)
                                 PreorderPullSession.clear()
                                 SaleConfirmStore.clear(this)
                                 refreshActiveOrders(silent = true)
@@ -5083,12 +5159,14 @@ class MainActivity : AppCompatActivity() {
                                 // Статус уже изменился (например, заказ отменён): не повторяем,
                                 // но подтягиваем актуальное состояние, чтобы кассир не работал по старому.
                                 Log.w(TAG, "preorder_paid_invalid_transition order=$orderId attempt=$attempt")
+                                PendingOutbox.remove(this, outboxId)
                                 refreshActiveOrders(silent = true)
                                 return@thread
                             }
                             if (r.error == "benefit_conflict") {
                                 // Бонус гостя занят другим чеком: повтор не поможет, нужен администратор.
                                 Log.w(TAG, "preorder_paid_conflict order=$orderId attempt=$attempt")
+                                PendingOutbox.remove(this, outboxId)
                                 PreorderPullSession.clear()
                                 SaleConfirmStore.clear(this)
                                 runOnUiThread {
@@ -5106,7 +5184,12 @@ class MainActivity : AppCompatActivity() {
                                 "preorder_paid_failed order=$orderId err=${r.error} attempt=$attempt " +
                                     "retry=$retry msg=${r.message}",
                             )
-                            if (!retry) return@thread
+                            if (!retry) {
+                                if (!PendingOutbox.bumpAttempt(this, outboxId)) {
+                                    Log.e(TAG, "preorder_paid_dead_letter order=$orderId")
+                                }
+                                return@thread
+                            }
                             try {
                                 Thread.sleep(PreorderPaid.delayMs(attempt))
                             } catch (_: InterruptedException) {
@@ -5176,6 +5259,7 @@ class MainActivity : AppCompatActivity() {
         val queueOrderId = kitchenQueueOrderId()
         val totalKopecks = totalRub.movePointRight(2).setScale(0, RoundingMode.HALF_UP).toLong()
         val apiLines = lines.map { KitchenApi.Line(it.name, it.qty, it.mods, it.note) }
+        val outboxId = PendingOutbox.enqueueKitchen(this, clientId, store, apiLines, totalKopecks, queueOrderId)
         thread(name = "kitchen-create") {
             val created = try {
                 KitchenQueue.createWithRetry(
@@ -5192,10 +5276,12 @@ class MainActivity : AppCompatActivity() {
             runOnUiThread {
                 if (isFinishing || isDestroyed) return@runOnUiThread
                 if (created != null) {
+                    PendingOutbox.remove(this, outboxId)
                     KitchenCheckout.forget()
                     Log.i(TAG, "kitchen_ready number=${created.queueNumber}")
                     if (screen == Screen.POSTPAY) safeRender()
                 } else {
+                    if (!PendingOutbox.bumpAttempt(this, outboxId)) Log.e(TAG, "kitchen_outbox_dead_letter task=$outboxId")
                     Toast.makeText(this, "Очередь не создана — повторите заказ вручную", Toast.LENGTH_SHORT).show()
                 }
             }
@@ -6633,11 +6719,12 @@ class MainActivity : AppCompatActivity() {
         // Вернулись с экрана оплаты: показываем явное подтверждение результата (состояние хранится на диске).
         if (::root.isInitialized && PendingPayment.active(this)) {
             // Вернулись с экрана оплаты Эвотор.
-            val sellOpen = try {
-                ReceiptApi.getReceipt(this, Receipt.Type.SELL) != null
+            val receiptProbe = try {
+                Pair(true, ReceiptApi.getReceipt(this, Receipt.Type.SELL) != null)
             } catch (_: Throwable) {
-                null
+                Pair(false, null)
             }
+            val sellOpen = receiptProbe.second
             // Печать — единственный доступный APK признак состоявшейся продажи: отменённый
             // или аннулированный чек не печатается, поэтому PrintExtra для него не срабатывает.
             val printedAt = SaleConfirmStore.printedAt(this)
@@ -6652,8 +6739,11 @@ class MainActivity : AppCompatActivity() {
                     safeRender()
                 }
                 sellOpen == null -> {
-                    // Не удалось проверить — не теряем корзину, уходим в заказ. PENDING снимет TTL.
-                    PendingPayment.clear(this)
+                    // A-10: ошибка чтения чека — это не отмена оплаты. Не удаляем PENDING
+                    // и не трогаем PendingPayment, иначе заказ потеряется при сбое ReceiptApi.
+                    Log.w(TAG, "pending_probe_error keep_pending=1")
+                    notice = "Не удалось проверить чек в Эвоторе. Повторите позже."
+                    noticeKind = Kind.WARN
                     screen = Screen.ORDER
                     safeRender()
                 }
@@ -6725,6 +6815,43 @@ class MainActivity : AppCompatActivity() {
         // Каталог/цены не должны «залёживаться» на кассе, которая днями не закрывает приложение.
         // Фоновое обновление не чаще раза в 60 с (п.6 контракта) — гейт внутри loadProducts.
         if (::root.isInitialized) loadProducts(userInitiated = false)
+        retryOutboxTasks()
+    }
+
+    private fun retryOutboxTasks() {
+        for (task in PendingOutbox.list(this)) {
+            when (task.type) {
+                "mark_paid" -> task.payload.optString("orderId").takeIf { it.isNotBlank() }?.let { orderId ->
+                    if (!paidInFlight.contains(orderId)) markPreorderPaid(orderId)
+                }
+                "kitchen" -> thread(name = "kitchen-outbox") {
+                    val clientId = task.payload.optString("clientOrderId")
+                    val store = task.payload.optString("storeUuid")
+                    if (clientId.isBlank() || store.isBlank()) { PendingOutbox.remove(this, task.id); return@thread }
+                    val created = try {
+                        KitchenQueue.createWithRetry(
+                            clientOrderId = clientId,
+                            storeUuid = store,
+                            lines = PendingOutbox.kitchenLines(task),
+                            totalKopecks = task.payload.optLong("totalKopecks"),
+                            queueOrderId = task.payload.optString("queueOrderId").takeIf { it.isNotBlank() && it != "null" },
+                        ) { message -> Log.w(TAG, message) }
+                    } catch (t: Throwable) { Log.w(TAG, "kitchen_outbox_failed", t); null }
+                    if (created != null) {
+                        PendingOutbox.remove(this, task.id)
+                        KitchenCheckout.forget()
+                        runOnUiThread { if (::root.isInitialized && !isFinishing) safeRender() }
+                    } else if (!PendingOutbox.bumpAttempt(this, task.id)) {
+                        Log.e(TAG, "kitchen_outbox_dead_letter task=${task.id}")
+                    }
+                }
+            }
+        }
+    }
+
+    override fun onDestroy() {
+        preflightGen++
+        super.onDestroy()
     }
 
     override fun onPause() {

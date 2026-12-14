@@ -1,6 +1,7 @@
 package ru.sixthcup.evotor.data
 
 import android.content.Context
+import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
 import java.math.BigDecimal
@@ -32,8 +33,9 @@ object OrderQueueStore {
 
     @Synchronized
     fun load(c: Context, now: Long = System.currentTimeMillis()): List<QueueOrder> {
+        val raw = prefs(c).getString(K_ORDERS, "[]")
         val list = try {
-            val arr = JSONArray(prefs(c).getString(K_ORDERS, "[]"))
+            val arr = JSONArray(raw)
             (0 until arr.length()).map { i ->
                 val o = arr.getJSONObject(i)
                 val items = o.optJSONArray("items") ?: JSONArray()
@@ -48,7 +50,15 @@ object OrderQueueStore {
                     confirmedAt = if (o.has("ca") && !o.isNull("ca")) o.optLong("ca") else null,
                 )
             }
-        } catch (_: Throwable) { emptyList() }
+        } catch (e: Throwable) {
+            Log.e("OrderQueueStore", "queue_load_failed; keeping corrupt copy", e)
+            // A-28: не стираем повреждённые данные молча — сохраняем копию для разбора.
+            try {
+                prefs(c).edit().putString("orders_corrupt", raw ?: "").commit()
+            } catch (_: Throwable) {
+            }
+            emptyList()
+        }
         // TTL: PENDING без подтверждения (процесс убили) → EXPIRED, затем обычная очистка.
         val expired = QueueOps.expire(list, now)
         val pruned = QueueOps.prune(expired, now)
@@ -79,7 +89,7 @@ object OrderQueueStore {
                     .put("st", q.status.name).put("rt", q.readyAt ?: JSONObject.NULL)
                     .put("id", q.id).put("ca", q.confirmedAt ?: JSONObject.NULL))
             }
-            prefs(c).edit().putString(K_ORDERS, arr.toString()).apply()
+            prefs(c).edit().putString(K_ORDERS, arr.toString()).commit()
         } catch (_: Throwable) {}
     }
 
@@ -91,7 +101,7 @@ object OrderQueueStore {
     fun addPending(c: Context, items: List<String>, totalRub: BigDecimal, id: String = UUID.randomUUID().toString(), now: Long = System.currentTimeMillis()): QueueOrder {
         val order = QueueOrder(0, now, items, totalRub, OrderStatus.PENDING, null, id)
         save(c, QueueOps.addPending(load(c, now), order))
-        prefs(c).edit().putString(K_PENDING_ID, id).apply()
+        prefs(c).edit().putString(K_PENDING_ID, id).commit()
         return order
     }
 
@@ -99,7 +109,7 @@ object OrderQueueStore {
     @Synchronized
     fun pendingId(c: Context): String? {
         val id = prefs(c).getString(K_PENDING_ID, null)?.takeIf { it.isNotBlank() } ?: return null
-        return if (QueueOps.hasPending(load(c), id)) id else { prefs(c).edit().remove(K_PENDING_ID).apply(); null }
+        return if (QueueOps.hasPending(load(c), id)) id else { prefs(c).edit().remove(K_PENDING_ID).commit(); null }
     }
 
     /**
@@ -118,7 +128,7 @@ object OrderQueueStore {
     ): QueueOrder? {
         val current = load(c, now)
         if (!QueueOps.hasPending(current, id)) {
-            prefs(c).edit().remove(K_PENDING_ID).apply()
+            prefs(c).edit().remove(K_PENDING_ID).commit()
             return null
         }
         val p = prefs(c)
@@ -129,7 +139,7 @@ object OrderQueueStore {
             QueueOps.activeNumbers(current),
         )
         val number = publicNumber?.takeIf { it > 0 } ?: n
-        p.edit().putString(K_EPOCH, counter.key).putInt(K_LAST, counter.last).remove(K_PENDING_ID).apply()
+        p.edit().putString(K_EPOCH, counter.key).putInt(K_LAST, counter.last).remove(K_PENDING_ID).commit()
         val updated = QueueOps.confirm(current, id, number, now)
         save(c, updated)
         val order = updated.firstOrNull { it.id == id }
@@ -141,12 +151,12 @@ object OrderQueueStore {
     @Synchronized
     fun cancelPending(c: Context, id: String) {
         save(c, QueueOps.cancelPending(load(c), id))
-        prefs(c).edit().remove(K_PENDING_ID).apply()
+        prefs(c).edit().remove(K_PENDING_ID).commit()
     }
 
     /** Точки, где начинают готовить до оплаты: PENDING виден баристе. По умолчанию выключено. */
     fun showPending(c: Context): Boolean = prefs(c).getBoolean(K_SHOW_PENDING, false)
-    fun setShowPending(c: Context, on: Boolean) { prefs(c).edit().putBoolean(K_SHOW_PENDING, on).apply() }
+    fun setShowPending(c: Context, on: Boolean) { prefs(c).edit().putBoolean(K_SHOW_PENDING, on).commit() }
 
     @Synchronized
     fun markReady(c: Context, number: Int, now: Long = System.currentTimeMillis()) = save(c, QueueOps.markReady(load(c, now), number, now))
@@ -162,7 +172,7 @@ object OrderQueueStore {
         val p = prefs(c)
         val cur = ShiftTally(p.getString(K_T_EPOCH, null), p.getInt(K_T_COUNT, 0), BigDecimal(p.getString(K_T_SUM, "0") ?: "0"))
         val n = cur.add(epoch, amount)
-        p.edit().putString(K_T_EPOCH, n.epoch).putInt(K_T_COUNT, n.receipts).putString(K_T_SUM, n.sumRub.toPlainString()).apply()
+        p.edit().putString(K_T_EPOCH, n.epoch).putInt(K_T_COUNT, n.receipts).putString(K_T_SUM, n.sumRub.toPlainString()).commit()
     }
 
     /** Итоги текущей смены с этого терминала. */

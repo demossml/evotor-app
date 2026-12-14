@@ -150,6 +150,7 @@ object ProductConfigApi {
                                 additions = parseAdditions(root.optJSONObject("additions")),
                                 choice = parseChoice(root.optJSONObject("choices")),
                                 configErrors = parseConfigErrors(root.optJSONArray("configErrors")),
+                                configHash = root.optString("configHash"),
                             )
                             val empty = config.volumes.size <= 1 && config.milk == null && config.additions == null && config.choice == null
                             Log.i(

@@ -110,7 +110,7 @@ object ShiftApi {
 
     // ── HTTP ──
     private fun call(method: String, path: String, body: String?): Res<JSONObject> {
-        if (DeviceAuthPolicy.blockedError(DeviceHeaders.storeUuid()) != null) {
+        if (DeviceAuthPolicy.blockedError(DeviceHeaders.ensureStoreUuid()) != null) {
             Log.w("ShiftApi", "$method $path blocked missing_store")
             return Res.Fail(DeviceAuthPolicy.missingStoreMessage())
         }

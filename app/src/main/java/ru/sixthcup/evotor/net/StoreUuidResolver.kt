@@ -154,9 +154,10 @@ object StoreUuidResolver {
 
     /** Backend helper — only when local sources failed. Blocking; call off main thread. */
     private fun fromWhoami(context: Context): String? {
+        var conn: HttpURLConnection? = null
         return try {
             val url = BuildConfig.API_BASE_URL.trimEnd('/') + "/api/devices/whoami"
-            val conn = URL(url).openConnection() as HttpURLConnection
+            conn = URL(url).openConnection() as HttpURLConnection
             conn.requestMethod = "GET"
             conn.connectTimeout = 3000
             conn.readTimeout = 4000
@@ -165,7 +166,6 @@ object StoreUuidResolver {
             val status = conn.responseCode
             val body = (if (status in 200..299) conn.inputStream else conn.errorStream)
                 ?.bufferedReader()?.use { it.readText() }.orEmpty()
-            conn.disconnect()
             if (status !in 200..299) {
                 Log.w(TAG, "whoami HTTP $status")
                 return null
@@ -174,8 +174,10 @@ object StoreUuidResolver {
             val s = o.optString("storeUuid").trim()
             if (isStoreUuid(s)) s else null
         } catch (e: Throwable) {
-            Log.w(TAG, "whoami failed: ${e.message}")
+            Log.w(TAG, "whoami failed: ${e.javaClass.simpleName}")
             null
+        } finally {
+            try { conn?.disconnect() } catch (_: Throwable) {}
         }
     }
 }

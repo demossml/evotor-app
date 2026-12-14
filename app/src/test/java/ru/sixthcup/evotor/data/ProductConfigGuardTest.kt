@@ -1,12 +1,14 @@
 package ru.sixthcup.evotor.data
 
-import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.math.BigDecimal
 
-/** D-02: товар с серверными схемами нельзя продать без configuration. */
+/**
+ * Блокируют только подтверждённые сервером схемы. Неизвестная конфигурация (нет ответа,
+ * нет productId, 404) продажу не блокирует — касса продаёт по каталогу с плашкой причины.
+ */
 class ProductConfigGuardTest {
 
     private val ref = VolumeRef(evotorUuid = "VOL-1")
@@ -30,16 +32,16 @@ class ProductConfigGuardTest {
     )
 
     @Test
-    fun `needsConfig without configuration is blocked`() {
-        assertEquals(
-            listOf(ProductConfigGuard.CONFIG_UNAVAILABLE),
-            ProductConfigGuard.blockers(null, ref, needsConfig = true),
-        )
+    fun `configuration not received never blocks the sale`() {
+        assertTrue(ProductConfigGuard.blockers(null, ref).isEmpty())
+        assertTrue(ProductConfigGuard.blockers(null, VolumeRef(evotorUuid = null)).isEmpty())
+        // F-02: для известного товара отсутствие серверной схемы блокирует продажу.
+        assertTrue(ProductConfigGuard.blockers(null, ref, requireKnownConfig = true).isNotEmpty())
     }
 
     @Test
     fun `legacy product without configuration is allowed`() {
-        assertTrue(ProductConfigGuard.blockers(null, ref, needsConfig = false).isEmpty())
+        assertTrue(ProductConfigGuard.blockers(null, ref).isEmpty())
     }
 
     @Test
@@ -50,7 +52,7 @@ class ProductConfigGuardTest {
             productId = 501,
             milk = MilkConfig(required = true, byProductId = emptyMap()),
         )
-        val blocked = ProductConfigGuard.blockers(cfg, ref, needsConfig = true)
+        val blocked = ProductConfigGuard.blockers(cfg, ref)
         assertTrue(blocked.toString(), blocked.any { it.contains("Нет схемы молока") })
     }
 
@@ -59,7 +61,7 @@ class ProductConfigGuardTest {
         val cfg = volumeOnlyConfig(productId = 700)
         // Объём по uuid не сопоставлен, но ответ запрошен именно для этого товара.
         assertTrue(ProductConfigGuard.appliesTo(cfg, setOf("VOL-1"), 700))
-        assertTrue(ProductConfigGuard.blockers(cfg, ref, needsConfig = true).isEmpty())
+        assertTrue(ProductConfigGuard.blockers(cfg, ref).isEmpty())
     }
 
     @Test

@@ -1,6 +1,9 @@
 package ru.sixthcup.evotor.data
 
+import android.content.Context
+import org.json.JSONObject
 import ru.sixthcup.evotor.net.KitchenApi
+import java.io.File
 
 /**
  * Состояние последнего kitchen-заказа на этой кассе и одна повторная попытка create.
@@ -21,11 +24,20 @@ object KitchenQueue {
 
     @Volatile
     private var last: Last? = null
+    private var ctx: Context? = null
+
+    /** Восстановить последний kitchen-заказ после kill процесса. */
+    fun attach(context: Context) {
+        if (ctx != null) return
+        ctx = context.applicationContext
+        last = load(ctx!!)
+    }
 
     fun last(): Last? = last
 
     fun remember(created: KitchenApi.Created) {
         last = Last(created.id, created.queueNumber, created.status)
+        persist()
     }
 
     /** Обновить статус, если он относится к текущему заказу. */
@@ -33,10 +45,49 @@ object KitchenQueue {
         val cur = last ?: return
         if (cur.orderId != update.id) return
         last = cur.copy(status = update.status.ifBlank { cur.status })
+        persist()
     }
 
     fun clear() {
         last = null
+        persist()
+    }
+
+    private fun file(c: Context): File = File(c.filesDir, "kitchen_last.json")
+
+    private fun persist() {
+        val c = ctx ?: return
+        try {
+            val value = last
+            if (value == null) {
+                file(c).delete()
+                return
+            }
+            val o = JSONObject()
+                .put("id", value.orderId)
+                .put("queue", value.queueNumber)
+                .put("status", value.status)
+                .put("at", value.at)
+            AtomicFile.writeText(file(c), o.toString())
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun load(c: Context): Last? {
+        return try {
+            val text = AtomicFile.readText(file(c)) ?: return null
+            val o = JSONObject(text)
+            val id = o.optString("id")
+            if (id.isBlank()) return null
+            Last(
+                orderId = id,
+                queueNumber = o.optString("queue"),
+                status = o.optString("status"),
+                at = o.optLong("at", System.currentTimeMillis()),
+            )
+        } catch (_: Throwable) {
+            null
+        }
     }
 
     /**

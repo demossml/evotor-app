@@ -45,7 +45,7 @@ object KitchenCheckout {
     fun forget() {
         pendingId = null
         clientId = null
-        ctx?.getSharedPreferences(PREF, Context.MODE_PRIVATE)?.edit()?.clear()?.apply()
+        ctx?.getSharedPreferences(PREF, Context.MODE_PRIVATE)?.edit()?.clear()?.commit()
     }
 
     /**
@@ -70,7 +70,7 @@ object KitchenCheckout {
             c.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit()
                 .putString(KEY_PENDING, pending)
                 .putString(KEY_CLIENT, client)
-                .apply()
+                .commit()
         } catch (_: Throwable) {
         }
     }

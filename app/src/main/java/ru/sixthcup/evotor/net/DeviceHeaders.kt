@@ -20,6 +20,16 @@ object DeviceHeaders {
     fun storeUuid(context: Context? = SixthCupApp.instance): String? =
         context?.let { StoreUuidResolver.peek(it) }
 
+    /**
+     * B-01: backend требует X-Evotor-Store-Uuid для loyalty/customers/queue.
+     * Никогда не вызывать на UI-потоке: resolve() может сходить в whoami с таймаутом.
+     */
+    fun ensureStoreUuid(context: Context? = SixthCupApp.instance): String? {
+        val ctx = context ?: return null
+        StoreUuidResolver.peek(ctx)?.let { return it }
+        return try { StoreUuidResolver.resolve(ctx) } catch (_: Throwable) { null }
+    }
+
     fun apply(conn: HttpURLConnection, context: Context? = SixthCupApp.instance) {
         val ctx = context ?: return
         try {
@@ -38,6 +48,7 @@ object DeviceHeaders {
             // (`features.serverCatalog`), не ломая старые сборки.
             conn.setRequestProperty("X-App-Version-Code", BuildConfig.VERSION_CODE.toString())
             conn.setRequestProperty("X-App-Version-Name", BuildConfig.VERSION_NAME)
+            conn.setRequestProperty("X-Contract-Version", "2")
         } catch (e: Throwable) {
             Log.w(TAG, "apply headers failed: ${e.message}")
         }

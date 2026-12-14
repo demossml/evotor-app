@@ -17,8 +17,11 @@ object CatalogCache {
         return if (s.isEmpty()) "$FILE_PREFIX.json" else "$FILE_PREFIX-${s.take(36)}.json"
     }
 
+    internal fun cacheStoreUuid(explicit: String?, payloadStore: String? = null): String? =
+        explicit?.trim()?.takeIf { it.isNotEmpty() } ?: payloadStore?.trim()?.takeIf { it.isNotEmpty() }
+
     fun load(ctx: Context, storeUuid: String? = null): CatalogApi.Payload? {
-        val f = File(ctx.applicationContext.filesDir, fileName(storeUuid))
+        val f = File(ctx.applicationContext.filesDir, fileName(cacheStoreUuid(storeUuid)))
         val legacy = File(ctx.applicationContext.filesDir, "catalog_enrich_v1.json")
         val src = pickSource(f, legacy, storeUuid) ?: return null
         return loadFrom(src)
@@ -37,7 +40,8 @@ object CatalogCache {
     /** Чтение кэша из конкретного файла (без Android Context) — покрыто юнит-тестом. */
     internal fun loadFrom(src: File): CatalogApi.Payload? {
         return try {
-            val root = JSONObject(src.readText())
+            val text = AtomicFile.readText(src) ?: return null
+            val root = JSONObject(text)
             val by = root.optJSONObject("byUuid") ?: JSONObject()
             val map = linkedMapOf<String, CatalogApi.Enrich>()
             val keys = by.keys()
@@ -124,24 +128,34 @@ object CatalogCache {
             // Производные карты восстанавливаем из сохранённых: иначе после перезапуска offline
             // теряется group-fallback добавок и сопоставление по точному имени с объёмом.
             val exact = LinkedHashMap<String, CatalogApi.Enrich>()
+            val ambiguousExact = HashSet<String>()
             val groupTops = LinkedHashMap<Int, List<Topping>>()
             val strippedGroups = HashMap<String, MutableSet<Int>>()
-            (map.values + named.values).forEach { e ->
+            // byUuid и byName содержат один и тот же товар; не считаем это коллизией.
+            val allEnrich = (map.values + named.values).distinctBy { e ->
+                if (e.productId > 0) "p:${e.productId}" else "${e.name}|${e.articleNumber}"
+            }
+            allEnrich.forEach { e ->
                 val en = e.name ?: return@forEach
                 val ex = Names.normalizeExact(en)
-                if (ex.isNotEmpty() && !exact.containsKey(ex)) exact[ex] = e
+                if (ex.isNotEmpty()) {
+                    if (exact.containsKey(ex)) ambiguousExact.add(ex) else exact[ex] = e
+                }
                 val g = e.groupId ?: return@forEach
                 if (e.toppings.isNotEmpty() && !groupTops.containsKey(g)) groupTops[g] = e.toppings
                 val stripped = Names.normalize(en)
                 if (stripped.isNotEmpty()) strippedGroups.getOrPut(stripped) { HashSet() }.add(g)
             }
+            ambiguousExact.forEach { exact.remove(it) }
             val nameGroupId = HashMap<String, Int>()
             strippedGroups.forEach { (k, v) -> if (v.size == 1) nameGroupId[k] = v.first() }
             val byArticle = LinkedHashMap<String, CatalogApi.Enrich>()
-            (map.values + named.values).forEach { e ->
+            val ambiguousArticles = HashSet<String>()
+            allEnrich.forEach { e ->
                 val key = e.articleNumber?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: return@forEach
-                if (!byArticle.containsKey(key)) byArticle[key] = e
+                if (byArticle.containsKey(key)) ambiguousArticles.add(key) else byArticle[key] = e
             }
+            ambiguousArticles.forEach { byArticle.remove(it) }
             val addonCategoryIds = LinkedHashSet<Int>()
             root.optJSONArray("addonCategoryIds")?.let { a ->
                 for (i in 0 until a.length()) {
@@ -202,10 +216,10 @@ object CatalogCache {
     /** Время последнего успешного сохранения каталога (0 — кэша нет). Для плашки «данные от HH:MM». */
     fun savedAt(ctx: Context, storeUuid: String? = null): Long {
         return try {
-            val f = File(ctx.applicationContext.filesDir, fileName(storeUuid))
+            val f = File(ctx.applicationContext.filesDir, fileName(cacheStoreUuid(storeUuid)))
             val legacy = File(ctx.applicationContext.filesDir, "catalog_enrich_v1.json")
             val src = pickSource(f, legacy, storeUuid)
-            src?.let { JSONObject(it.readText()).optLong("savedAt", 0L) } ?: 0L
+            src?.let { AtomicFile.readText(it)?.let { t -> JSONObject(t).optLong("savedAt", 0L) } } ?: 0L
         } catch (_: Throwable) {
             0L
         }
@@ -213,7 +227,7 @@ object CatalogCache {
 
     fun save(ctx: Context, payload: CatalogApi.Payload, storeUuid: String? = null) {
         if (payload.byUuid.isEmpty() && payload.byName.isEmpty()) return
-        saveTo(File(ctx.applicationContext.filesDir, fileName(storeUuid ?: payload.storeUuid)), payload)
+        saveTo(File(ctx.applicationContext.filesDir, fileName(cacheStoreUuid(storeUuid, payload.storeUuid))), payload)
     }
 
     /** Запись кэша в конкретный файл (без Android Context) — покрыто юнит-тестом. */
@@ -282,7 +296,7 @@ object CatalogCache {
                     JSONObject().put("showAllTab", m.showAllTab).put("order", order).put("hidden", hidden),
                 )
             }
-            file.writeText(root.toString())
+            AtomicFile.writeText(file, root.toString())
         } catch (_: Throwable) {
         }
     }

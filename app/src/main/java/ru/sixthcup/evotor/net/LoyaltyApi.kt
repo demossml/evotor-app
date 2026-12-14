@@ -48,7 +48,7 @@ object LoyaltyApi {
         logLabel: String,
     ): CardInfo {
         val startedAt = System.currentTimeMillis()
-        if (DeviceAuthPolicy.blockedError(DeviceHeaders.storeUuid()) != null) {
+        if (DeviceAuthPolicy.blockedError(DeviceHeaders.ensureStoreUuid()) != null) {
             Log.w("LoyaltyApi", "$logLabel blocked missing_store")
             return offline(
                 code = credential,
@@ -58,8 +58,9 @@ object LoyaltyApi {
                 errorCode = DeviceAuthPolicy.MISSING_STORE,
             )
         }
+        var conn: HttpURLConnection? = null
         return try {
-            val conn = (URL(BuildConfig.API_BASE_URL.trimEnd('/') + "/api/devices/loyalty/resolve").openConnection() as HttpURLConnection)
+            conn = (URL(BuildConfig.API_BASE_URL.trimEnd('/') + "/api/devices/loyalty/resolve").openConnection() as HttpURLConnection)
             conn.requestMethod = "POST"
             conn.connectTimeout = 4000
             conn.readTimeout = 6000
@@ -69,7 +70,6 @@ object LoyaltyApi {
             conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
             val status = conn.responseCode
             val text = (if (status in 200..299) conn.inputStream else conn.errorStream)?.bufferedReader()?.use { it.readText() } ?: ""
-            conn.disconnect()
             val o = try { JSONObject(text) } catch (_: Throwable) { JSONObject() }
             if (status == 200 && o.optBoolean("ok")) {
                 parseResolve(o, credential, identifiedBy)
@@ -87,6 +87,8 @@ object LoyaltyApi {
             }
         } catch (e: Throwable) {
             offline(credential, isToken, if (e is java.net.SocketTimeoutException) "Сервер не ответил вовремя." else "Нет связи с сервером.", drop = false)
+        } finally {
+            try { conn?.disconnect() } catch (_: Throwable) {}
         }
     }
 

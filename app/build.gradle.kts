@@ -9,8 +9,8 @@ android {
         applicationId = "ru.sixthcup.evotor"
         minSdk = 23
         targetSdk = 30
-        versionCode = 202
-        versionName = "5.3.43-discount-positions"
+        versionCode = 205
+        versionName = "5.3.46-audit-round2"
         buildConfigField("String", "APP_UUID", "\"151071e8-88a4-44f6-b71a-b17c559f9b7d\"")
         // Единицы PRICE_OUT из ProductTable: KOPECKS (по умолчанию, как делает integration-library) | AUTO | RUBLES.
         buildConfigField("String", "PRICE_UNITS", "\"${project.findProperty("PRICE_UNITS") ?: "KOPECKS"}\"")
@@ -33,9 +33,19 @@ android {
             }
         }
     }
+    // A-02: release нельзя молча подписать debug-ключом.
+    val buildingRelease = gradle.startParameter.taskNames.any {
+        it.contains("Release", ignoreCase = true) || it.contains("release", ignoreCase = false)
+    }
+    if (buildingRelease && signingConfigs.findByName("release") == null) {
+        throw org.gradle.api.GradleException(
+            "Release-сборка требует KEYSTORE_FILE/KEYSTORE_PASSWORD/KEY_ALIAS/KEY_PASSWORD (см. docs/RELEASE-KEY.md).",
+        )
+    }
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
         }

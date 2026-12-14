@@ -117,6 +117,26 @@ class ConfigDiagnosticsTest {
         val text = ConfigDiagnostics.hint(fetch(), view(hasSchemes = false))
         assertEquals("Молоко и добавки не назначены: у товара нет схемы на сервере.", text)
     }
+
+    @Test
+    fun `unknown reason explains missing product id`() {
+        assertEquals(
+            "товар не сопоставлен с сервером (нет productId)",
+            ConfigDiagnostics.unknownReason(fetch(productId = null)),
+        )
+    }
+
+    @Test
+    fun `unknown reason distinguishes missing route from network failure`() {
+        assertTrue(
+            ConfigDiagnostics.unknownReason(fetch(unsupported = true, httpStatus = 404)).contains("404"),
+        )
+        assertTrue(ConfigDiagnostics.unknownReason(fetch(error = "timeout")).contains("timeout"))
+        assertTrue(
+            ConfigDiagnostics.unknownReason(fetch(error = "product_not_found"))
+                .contains("Товар не найден"),
+        )
+    }
 }
 
 /** Конфигурация относится к карточке и тогда, когда backend не связал объёмы с evotorUuid. */
@@ -169,7 +189,7 @@ class ProductConfigAppliesToTest {
         val c = cfg(listOf(unlinked), null)
         assertTrue(ProductConfigGuard.appliesTo(c, setOf("VOL-250"), 501))
         assertTrue(
-            ProductConfigGuard.blockers(c, VolumeRef(evotorUuid = "VOL-250"), needsConfig = true).isEmpty(),
+            ProductConfigGuard.blockers(c, VolumeRef(evotorUuid = "VOL-250")).isEmpty(),
         )
     }
 }

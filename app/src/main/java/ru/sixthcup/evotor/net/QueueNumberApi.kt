@@ -19,12 +19,13 @@ object QueueNumberApi {
 
     fun issue(orderId: String? = null): QueueNumber? {
         val startedAt = System.currentTimeMillis()
-        if (DeviceAuthPolicy.blockedError(DeviceHeaders.storeUuid()) != null) {
+        if (DeviceAuthPolicy.blockedError(DeviceHeaders.ensureStoreUuid()) != null) {
             Log.w(TAG, "queue_number_skipped missing_store")
             return null
         }
+        var conn: HttpURLConnection? = null
         return try {
-            val conn = (URL(BuildConfig.API_BASE_URL.trimEnd('/') + "/api/devices/queue-number").openConnection() as HttpURLConnection)
+            conn = (URL(BuildConfig.API_BASE_URL.trimEnd('/') + "/api/devices/queue-number").openConnection() as HttpURLConnection)
             conn.requestMethod = "POST"
             conn.connectTimeout = 1200
             conn.readTimeout = 1500
@@ -36,7 +37,6 @@ object QueueNumberApi {
             val status = conn.responseCode
             val text = (if (status in 200..299) conn.inputStream else conn.errorStream)
                 ?.bufferedReader()?.use { it.readText() } ?: ""
-            conn.disconnect()
             if (status !in 200..299) {
                 Log.w(TAG, "queue_number_failed http=$status ms=${System.currentTimeMillis() - startedAt}")
                 return null
@@ -48,6 +48,8 @@ object QueueNumberApi {
             // Сеть/таймаут: номер не печатаем, продажа продолжается штатно.
             Log.w(TAG, "queue_number_offline ms=${System.currentTimeMillis() - startedAt} err=${t.javaClass.simpleName}")
             null
+        } finally {
+            try { conn?.disconnect() } catch (_: Throwable) {}
         }
     }
 }

@@ -163,8 +163,9 @@ object CatalogApi {
             }
             last = attemptFetch(storeUuid)
             if (last.payload != null) return last
-            // 4xx повторять бессмысленно (401/403/404 — вопрос конфигурации точки).
-            if (last.httpStatus in 400..499) break
+            val retryable = last.httpStatus == 0 || last.httpStatus == 408 || last.httpStatus == 425 ||
+                last.httpStatus == 429 || last.httpStatus >= 500
+            if (!retryable) break
             if (attempt < backoff.lastIndex) {
                 Log.w(
                     "CatalogApi",
@@ -381,7 +382,8 @@ object CatalogApi {
         val ambiguousArticles = HashSet<String>()
         val enrichAll = ArrayList<Enrich>()
         for (i in 0 until arr.length()) {
-            val o = arr.getJSONObject(i)
+            val o = arr.optJSONObject(i) ?: continue
+            try {
             val uuid = o.optString("evotorUuid").trim()
             val productName = o.optString("name").trim()
             val recipe = o.optString("recipeText").ifBlank { o.optString("recipe") }.ifBlank { null }
@@ -439,6 +441,9 @@ object CatalogApi {
                 } else {
                     namedExact[exactKey] = enrich
                 }
+            }
+            } catch (e: Throwable) {
+                Log.w("CatalogApi", "skip malformed product[$i]: ${e.javaClass.simpleName}")
             }
         }
         ambiguousNames.forEach { named.remove(it) }
@@ -556,7 +561,7 @@ object CatalogApi {
         if (a == null) return emptyList()
         val out = ArrayList<UpsellItem>()
         for (i in 0 until a.length()) {
-            val o = a.getJSONObject(i)
+            val o = a.optJSONObject(i) ?: continue
             val price = when {
                 o.has("priceRub") -> o.optDouble("priceRub", 0.0)
                 else -> o.optDouble("price", 0.0)

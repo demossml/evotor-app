@@ -38,6 +38,14 @@ object ReceiptValidator {
 
         val out = ArrayList<ReceiptIssue>(2)
         for (line in lines) {
+            if (line.quantity <= java.math.BigDecimal.ZERO) {
+                out.add(issue(line, "quantity_invalid", "Количество должно быть больше нуля."))
+                continue
+            }
+            if (line.quantity.stripTrailingZeros().scale() > 0) {
+                out.add(issue(line, "fractional_quantity", "Дробное количество для этой позиции не поддерживается."))
+                continue
+            }
             if (!Cart.isSellable(line.productUuid)) {
                 out.add(issue(line, "no_evotor_product", "У позиции нет товара Эвотор — в чек она не попадёт."))
                 continue
