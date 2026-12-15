@@ -1,7 +1,6 @@
 package ru.sixthcup.evotor.net
 
 import android.content.Context
-import android.provider.Settings
 import android.util.Log
 import ru.sixthcup.evotor.BuildConfig
 import ru.sixthcup.evotor.SixthCupApp
@@ -13,9 +12,6 @@ import java.net.HttpURLConnection
  */
 object DeviceHeaders {
     private const val TAG = "DeviceHeaders"
-    private const val PREF = "sixthcup_device"
-    private const val KEY_DEV = "device_uuid"
-
     /** UUID точки, уже определённый при старте приложения. Сеть здесь не дергаем. */
     fun storeUuid(context: Context? = SixthCupApp.instance): String? =
         context?.let { StoreUuidResolver.peek(it) }
@@ -40,10 +36,7 @@ object DeviceHeaders {
                     conn.setRequestProperty("X-Evotor-Store-Uuid", it)
                 }
             }
-            deviceUuid(ctx)?.let {
-                conn.setRequestProperty("X-Evotor-Device-UUID", it)
-                conn.setRequestProperty("X-Evotor-Device-Uuid", it)
-            }
+            // X-Evotor-Device-UUID передаёт сам Эвотор Cloud; APK не подделывает этот заголовок.
             // Версия кассы: по ней backend включает новые возможности каталога
             // (`features.serverCatalog`), не ломая старые сборки.
             conn.setRequestProperty("X-App-Version-Code", BuildConfig.VERSION_CODE.toString())
@@ -52,20 +45,5 @@ object DeviceHeaders {
         } catch (e: Throwable) {
             Log.w(TAG, "apply headers failed: ${e.message}")
         }
-    }
-
-    fun deviceUuid(context: Context): String? {
-        val prefs = context.applicationContext.getSharedPreferences(PREF, Context.MODE_PRIVATE)
-        prefs.getString(KEY_DEV, null)?.takeIf { it.isNotBlank() }?.let { return it }
-        val androidId = try {
-            Settings.Secure.getString(context.contentResolver, Settings.Secure.ANDROID_ID)
-        } catch (_: Throwable) {
-            null
-        }?.takeIf { !it.isNullOrBlank() && it != "9774d56d682e549c" }
-        if (androidId != null) {
-            prefs.edit().putString(KEY_DEV, androidId).apply()
-            return androidId
-        }
-        return null
     }
 }

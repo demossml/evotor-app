@@ -5940,10 +5940,11 @@ class MainActivity : AppCompatActivity() {
         head.addView(hCol, LinearLayout.LayoutParams(0, WRAP, 1f))
         if (w != null) {
             val (label, bg, fg) = when (w.status) {
-                "sent" -> Triple("Отправлено", UiKit.BRAND_SOFT, BRAND)
-                "approved" -> Triple("Принято", UiKit.SUCCESS_SOFT, 0xFF15613D.toInt())
-                "rejected" -> Triple("Отклонено", UiKit.WARN_SOFT, UiKit.WARN)
+                "sent", "reviewing" -> Triple("Отправлено", UiKit.BRAND_SOFT, BRAND)
+                "approved", "accepted" -> Triple("Принято", UiKit.SUCCESS_SOFT, 0xFF15613D.toInt())
+                "rejected", "declined" -> Triple("Отклонено", UiKit.WARN_SOFT, UiKit.WARN)
                 "closed" -> Triple("Приём закрыт", UiKit.SURFACE_2, UiKit.MUTED)
+                "no_staff" -> Triple("Касса не привязана", UiKit.WARN_SOFT, UiKit.WARN)
                 else -> Triple("Открыто", UiKit.SUCCESS_SOFT, 0xFF15613D.toInt())
             }
             head.addView(TextView(this).apply {
