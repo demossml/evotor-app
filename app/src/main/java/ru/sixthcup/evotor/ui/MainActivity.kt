@@ -5553,6 +5553,7 @@ class MainActivity : AppCompatActivity() {
     private val tsRemote = Remote<Map<String, ShiftApi.TsDay>>()
     private var tsStaffLinked: Boolean? = null
     private var tsEmployeeName: String? = null
+    private var tsPublished: Boolean? = null
     private val teamRemote = Remote<List<ShiftApi.Member>>()
     private val summaryRemote = Remote<ShiftApi.Summary>()
     private val breakRemote = Remote<ShiftApi.BreakState>()
@@ -5611,6 +5612,7 @@ class MainActivity : AppCompatActivity() {
                 is ShiftApi.Res.Ok -> {
                     tsStaffLinked = r.value.staffLinked
                     tsEmployeeName = r.value.employeeName
+                    tsPublished = r.value.published
                     ShiftApi.Res.Ok(r.value.days.associateBy { it.date })
                 }
                 is ShiftApi.Res.Fail -> r
@@ -5868,6 +5870,12 @@ class MainActivity : AppCompatActivity() {
             root.addView(TextView(this).apply {
                 text = "Касса не привязана к сотруднику — табель недоступен. Выберите кассу в админке 6.7."
                 textSize = 12f; setTextColor(UiKit.WARN); setPadding(0, dp(8), 0, dp(12))
+            })
+        }
+        if (tsRemote.state == "ready" && tsPublished == false) {
+            root.addView(TextView(this).apply {
+                text = "Табель ещё не опубликован администратором — показан последний сохранённый план."
+                textSize = 11.5f; setTextColor(UiKit.MUTED); setPadding(0, dp(4), 0, dp(8))
             })
         }
         val data = tsRemote.data.orEmpty()

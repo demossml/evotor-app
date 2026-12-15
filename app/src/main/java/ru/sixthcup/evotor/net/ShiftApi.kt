@@ -65,7 +65,7 @@ object ShiftApi {
         val sessionNumber: String? = null,
     )
 
-    data class TimesheetPage(val days: List<TsDay>, val staffLinked: Boolean, val employeeName: String?)
+    data class TimesheetPage(val days: List<TsDay>, val staffLinked: Boolean, val employeeName: String?, val published: Boolean = true, val readOnly: Boolean = true)
 
     // ── запросы ──
     fun timesheet(fromIso: String, toIso: String): Res<List<TsDay>> =
@@ -130,6 +130,8 @@ object ShiftApi {
         days = parseTimesheet(o),
         staffLinked = if (o.has("staffLinked")) o.optBoolean("staffLinked", true) else true,
         employeeName = o.optStr("employeeName"),
+        published = if (o.has("published")) o.optBoolean("published", true) else true,
+        readOnly = if (o.has("readOnly")) o.optBoolean("readOnly", true) else true,
     )
 
     fun parseBreakState(o: JSONObject): BreakState {
