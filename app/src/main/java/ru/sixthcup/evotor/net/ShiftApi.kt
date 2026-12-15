@@ -19,8 +19,18 @@ object ShiftApi {
     }
 
     // ── модели ──
-    /** Один день табеля текущего сотрудника. status: work | off | vacation | sick. */
-    data class TsDay(val date: String, val status: String, val from: String?, val to: String?, val note: String?) {
+    /** Один день табеля текущего сотрудника: план + эффективный факт (read-only). */
+    data class TsDay(
+        val date: String,
+        val status: String,
+        val from: String?,
+        val to: String?,
+        val note: String?,
+        val actualNames: List<String> = emptyList(),
+        val actualMinutes: Int = 0,
+        val match: String? = null,
+        val warnings: List<String> = emptyList(),
+    ) {
         /** Номер дня месяца из `yyyy-MM-dd`. */
         val day: Int get() = date.takeLast(2).toIntOrNull() ?: 0
     }
@@ -30,7 +40,7 @@ object ShiftApi {
 
     data class BreakRec(val from: String, val to: String, val reason: String?)
 
-    data class Member(val name: String, val role: String?, val receipts: Int?, val revenueRub: Int?)
+    data class Member(val name: String, val role: String?, val receipts: Int?, val revenueRub: Int?, val status: String? = null)
 
     data class Summary(
         val receipts: Int?, val revenueRub: Int?, val avgRub: Int?, val drinksPct: Int?,
@@ -63,7 +73,16 @@ object ShiftApi {
             val d = a.optJSONObject(i) ?: return@mapNotNull null
             val date = d.optString("date")
             if (!Regex("\\d{4}-\\d{2}-\\d{2}").matches(date)) return@mapNotNull null
-            TsDay(date, d.optString("status", "work"), d.optStr("from"), d.optStr("to"), d.optStr("note"))
+            val actual = d.optJSONArray("actual") ?: JSONArray()
+            val names = (0 until actual.length()).mapNotNull { j ->
+                actual.optJSONObject(j)?.optStr("employeeName")?.takeIf { it.isNotBlank() }
+            }.distinct()
+            val actualMinutes = (0 until actual.length()).sumOf { j -> actual.optJSONObject(j)?.optInt("minutes") ?: 0 }
+            val warnings = d.optJSONArray("warnings")?.let { wa -> (0 until wa.length()).mapNotNull { wa.optString(it).takeIf { v -> v.isNotBlank() } } } ?: emptyList()
+            TsDay(
+                date, d.optString("status", "work"), d.optStr("from"), d.optStr("to"), d.optStr("note"),
+                actualNames = names, actualMinutes = actualMinutes, match = d.optStr("match"), warnings = warnings,
+            )
         }
     }
 
@@ -93,7 +112,7 @@ object ShiftApi {
         return (0 until a.length()).mapNotNull { i ->
             val p = a.optJSONObject(i) ?: return@mapNotNull null
             val name = p.optStr("name") ?: return@mapNotNull null
-            Member(name, p.optStr("role"), p.optIntOrNull("receipts"), p.optIntOrNull("revenueRub"))
+            Member(name, p.optStr("role"), p.optIntOrNull("receipts"), p.optIntOrNull("revenueRub"), p.optStr("status"))
         }
     }
 

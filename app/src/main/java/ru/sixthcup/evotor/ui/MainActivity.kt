@@ -5606,21 +5606,44 @@ class MainActivity : AppCompatActivity() {
         })
     }
 
-    private fun dayText(d: ShiftApi.TsDay?): String = when (d?.status) {
-        null -> "—"
-        "off" -> "вых"
-        "vacation" -> "отп"
-        "sick" -> "бол"
-        else -> d.from?.take(2)?.let { f -> d.to?.take(2)?.let { t -> "$f–$t" } } ?: "смена"
+    private fun dayText(d: ShiftApi.TsDay?): String {
+        if (d == null) return "—"
+        if (d.status.isBlank() && (d.actualMinutes > 0 || d.actualNames.isNotEmpty())) return "факт"
+        if (d.match == "absent") return "нет"
+        if (d.match == "replacement" || d.match == "unscheduled") return "зам"
+        return when (d.status) {
+            "off" -> "вых"
+            "vacation" -> "отп"
+            "sick" -> "бол"
+            else -> d.from?.take(2)?.let { f -> d.to?.take(2)?.let { t -> "$f–$t" } } ?: "смена"
+        }
     }
 
-    private fun dayLong(d: ShiftApi.TsDay?): String = when (d?.status) {
-        null -> "В этот день смен нет."
-        "off" -> "Выходной"
-        "vacation" -> "Отпуск"
-        "sick" -> "Больничный"
-        else -> "Смена" + (if (d.from != null && d.to != null) " ${d.from}–${d.to}" else "")
-    } + (d?.note?.let { "\n$it" } ?: "")
+    private fun dayLong(d: ShiftApi.TsDay?): String {
+        val plan = when (d?.status) {
+            null -> "В этот день смен нет."
+            "off" -> "Выходной"
+            "vacation" -> "Отпуск"
+            "sick" -> "Больничный"
+            else -> "План: смена" + (if (d?.from != null && d?.to != null) " ${d.from}–${d.to}" else "")
+        }
+        val fact = if (d?.actualNames?.isNotEmpty() == true) {
+            "\nФакт: " + d.actualNames.joinToString(", ") + " · " + (d.actualMinutes / 60) + " ч " + (d.actualMinutes % 60) + " мин"
+        } else if ((d?.actualMinutes ?: 0) > 0) {
+            "\nФакт: " + (d!!.actualMinutes / 60) + " ч " + (d.actualMinutes % 60) + " мин"
+        } else ""
+        val match = when (d?.match) {
+            "absent" -> "\nНе вышел"
+            "replacement" -> "\nЗамена"
+            "unscheduled" -> "\nВне графика"
+            "off_but_worked" -> "\nРаботал в выходной"
+            "open_shift" -> "\nСмена открыта"
+            "unknown_employee" -> "\nСотрудник не определён"
+            else -> ""
+        }
+        val warnings = if (d?.warnings?.isNotEmpty() == true) "\n" + d.warnings.joinToString("; ") else ""
+        return plan + fact + match + warnings + (d?.note?.let { "\n$it" } ?: "")
+    }
 
     private fun closeButtonBack(label: String, onClick: () -> Unit): View = LinearLayout(this).apply {
         orientation = LinearLayout.HORIZONTAL
@@ -5917,7 +5940,10 @@ class MainActivity : AppCompatActivity() {
             remoteStatus(tsRemote, "табель за ${monthRu(tsMonth).lowercase()}", "На этот месяц график для вашей точки не опубликован.") { loadTimesheet(true); safeRender() }
         }
 
-        root.addView(btn("Пожелания по выходным", "ghost") { shiftView = "wishes"; safeRender() }, LinearLayout.LayoutParams(MATCH, dp(52)).apply { topMargin = dp(14) })
+        root.addView(TextView(this).apply {
+            text = "Пожелания и правки графика — только в админке 6.7."
+            textSize = 11f; setTextColor(UiKit.MUTED); setPadding(0, dp(12), 0, 0)
+        })
         root.addView(TextView(this).apply {
             text = "Табель на кассе только для просмотра. Правки графика — в админке."
             textSize = 10.5f; setTextColor(UiKit.MUTED); setPadding(0, dp(10), 0, 0)
@@ -5982,7 +6008,7 @@ class MainActivity : AppCompatActivity() {
         val cal = java.util.Calendar.getInstance().apply { set(wishYear, wishMonth, 1) }
         val daysInMonth = cal.getActualMaximum(java.util.Calendar.DAY_OF_MONTH)
         val lead = (cal.get(java.util.Calendar.DAY_OF_WEEK) + 5) % 7
-        val editable = w.editable && !wishSending
+        val editable = false
         var day = 1
         var cell = 0
         repeat((lead + daysInMonth + 6) / 7) {
@@ -6017,27 +6043,10 @@ class MainActivity : AppCompatActivity() {
             text = "Выбрано ${wishSelected.size}" + if (wishSelected.isEmpty()) "" else ": " + wishSelected.joinToString(", ")
             textSize = 12.5f; weight(Fonts.STRONG); setTextColor(INK); setPadding(0, dp(12), 0, dp(4))
         })
-        if (w.editable) {
-            root.addView(btn(if (wishSending) "Отправка…" else "Отправить пожелания", if (wishSelected.isEmpty()) "ghost" else "primary") {
-                if (wishSelected.isNotEmpty() && !wishSending) {
-                    wishSending = true
-                    val key = monthKey(wishYear, wishMonth)
-                    val days = wishSelected.map { "$key-%02d".format(it) }
-                    safeRender()
-                    Thread {
-                        val res = ShiftApi.sendWishes(key, days)
-                        runOnUiThread {
-                            wishSending = false
-                            when (res) {
-                                is ShiftApi.Res.Ok -> { wishRemote.data = res.value; wishRemote.state = "ready" ; toastMsg("Пожелания отправлены") }
-                                is ShiftApi.Res.Fail -> toastMsg(res.message)
-                            }
-                            if (screen == Screen.SHIFT) safeRender()
-                        }
-                    }.start()
-                }
-            }, LinearLayout.LayoutParams(MATCH, dp(52)).apply { topMargin = dp(14) })
-        }
+        root.addView(TextView(this).apply {
+            text = "Просмотр пожеланий. Отправка и правки отключены — изменения делает администратор в админке."
+            textSize = 11f; setTextColor(UiKit.MUTED); setPadding(0, dp(12), 0, 0)
+        })
         root.addView(TextView(this).apply {
             text = "Сроки, лимит и результат рассмотрения задаёт сервер. Приложение не назначает выходные само."
             textSize = 10.5f; setTextColor(UiKit.MUTED); setPadding(0, dp(12), 0, 0)
@@ -6058,7 +6067,16 @@ class MainActivity : AppCompatActivity() {
             row.addView(AvatarView(this).apply { bind(m.name.first().uppercaseChar().toString(), solid = false, textSp = 13f) }, LinearLayout.LayoutParams(dp(36), dp(36)).apply { rightMargin = dp(10) })
             val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
             col.addView(TextView(this).apply { text = m.name; textSize = 13f; weight(Fonts.STRONG); setTextColor(INK) })
-            m.role?.let { r -> col.addView(TextView(this).apply { text = r; textSize = 10.5f; setTextColor(UiKit.MUTED) }) }
+            m.role?.takeIf { it.isNotBlank() }?.let { r -> col.addView(TextView(this).apply { text = r; textSize = 10.5f; setTextColor(UiKit.MUTED) }) }
+            m.status?.let { st ->
+                val label = when (st) {
+                    "on_shift" -> "на смене"
+                    "planned" -> "по табелю"
+                    "off" -> "не в смене"
+                    else -> st
+                }
+                col.addView(TextView(this).apply { text = label; textSize = 10.5f; setTextColor(UiKit.MUTED) })
+            }
             row.addView(col, LinearLayout.LayoutParams(0, WRAP, 1f))
             if (m.receipts != null || m.revenueRub != null) {
                 val f = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.END }
