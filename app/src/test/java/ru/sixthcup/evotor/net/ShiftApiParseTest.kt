@@ -27,6 +27,23 @@ class ShiftApiParseTest {
         assertNull(ShiftApi.parseBreak(JSONObject("{}")))
     }
 
+    @Test fun breakStateAndSummarySessionFields() {
+        val b = ShiftApi.parseBreakState(JSONObject("""{
+            "recommendation":{"from":"14:30","to":"14:50","reason":"затишье"},
+            "active":null,"actual":{"start":"13:00","end":"13:15","minutes":15},
+            "status":"done","staffLinked":true
+        }"""))
+        assertEquals("14:30", b.recommendation?.from); assertEquals(15, b.actualMinutes); assertNull(b.activeStart)
+        val noStaff = ShiftApi.parseBreakState(JSONObject("""{"staffLinked":false,"recommendation":null}"""))
+        assertEquals(false, noStaff.staffLinked)
+        val s = ShiftApi.parseSummary(JSONObject("""{
+            "sessionFound":true,"status":"open","receipts":2,"revenueRub":300,
+            "cashKopecks":10000,"cardKopecks":20000,"cashBalanceKopecks":50000,
+            "source":"evotor_session","shift":{"sessionNumber":"123"}
+        }"""))
+        assertEquals(true, s.sessionFound); assertEquals(10000, s.cashKopecks); assertEquals("123", s.sessionNumber)
+    }
+
     @Test fun teamAndSummaryWithMissingFields() {
         val t = ShiftApi.parseTeam(JSONObject("""{"people":[{"name":"Анна","receipts":3},{"role":"x"}]}"""))
         assertEquals(1, t.size); assertEquals(3, t[0].receipts); assertNull(t[0].revenueRub)

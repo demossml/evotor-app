@@ -3,5 +3,7 @@
     <string-array name="cashier_grants">
         <item>CASH_OPERATIONS_SELL</item>
         <item>CASH_OPERATIONS_PAYBACK</item>
+        <item>CASH_OPERATIONS_CASH_DRAWER_CASH_INCOME</item>
+        <item>CASH_OPERATIONS_CASH_DRAWER_CASH_OUTCOME</item>
     </string-array>
 </resources>

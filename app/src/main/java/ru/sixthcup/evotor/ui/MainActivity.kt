@@ -175,10 +175,6 @@ class MainActivity : AppCompatActivity() {
     private var tsYear: Int = java.util.Calendar.getInstance().get(java.util.Calendar.YEAR)
     private var tsMonth: Int = java.util.Calendar.getInstance().get(java.util.Calendar.MONTH) // 0-based
     private var tsSelectedDay: Int = java.util.Calendar.getInstance().get(java.util.Calendar.DAY_OF_MONTH)
-    /** Пожелания: выбранные дни (локальный черновик до PUT API). */
-    private val wishSelected = sortedSetOf<Int>()
-    private var wishYear: Int = 0
-    private var wishMonth: Int = 0 // 0-based, целевой месяц (обычно следующий)
     private var resolving = false
     /** Меняется при смене/сбросе карты: старый фоновый refresh не должен вернуть её в сессию. */
     private var cardEpoch = 0
@@ -5487,39 +5483,58 @@ class MainActivity : AppCompatActivity() {
         android.widget.Toast.makeText(this, msg, android.widget.Toast.LENGTH_LONG).show()
 
     /** Внесение / изъятие: сумма + комментарий → команда Эвотора. */
-    private fun showCashOpSheet(out: Boolean) {
+    private fun showCashOpSheet(out: Boolean, collection: Boolean = false) {
         dismissSheets()
         val dialog = BottomSheetDialog(this)
         val rootV = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(WHITE) }
-        sheetHead(rootV, if (out) "Изъятие" else "Внесение", "Наличные · проведёт Эвотор") { dialog.dismiss() }
+        val titleText = if (collection) "Инкассация" else if (out) "Изъятие" else "Внесение"
+        sheetHead(rootV, titleText, "Наличные · проведёт Эвотор") { dialog.dismiss() }
         val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), 0, dp(16), dp(14)) }
         rootV.addView(body, LinearLayout.LayoutParams(MATCH, WRAP))
         val amount = android.widget.EditText(this).apply {
-            hint = "Сумма, ₽"; inputType = android.text.InputType.TYPE_CLASS_NUMBER
+            hint = "Сумма, ₽"
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL
             textSize = 22f; weight(Fonts.BOLD); setTextColor(INK)
             setPadding(dp(12), 0, dp(12), 0); background = rounded(UiKit.SURFACE_2, 12, LINE)
         }
         body.addView(amount, LinearLayout.LayoutParams(MATCH, dp(56)))
         val comment = android.widget.EditText(this).apply {
             hint = "Комментарий (необязательно)"; textSize = 14f; setTextColor(INK)
+            if (collection) setText("Инкассация")
             setPadding(dp(12), 0, dp(12), 0); background = rounded(WHITE, 12, LINE); setSingleLine()
         }
         body.addView(comment, LinearLayout.LayoutParams(MATCH, dp(48)).apply { topMargin = dp(10) })
         val err = TextView(this).apply { textSize = 12f; setTextColor(UiKit.DANGER); setPadding(0, dp(8), 0, 0); visibility = View.GONE }
         body.addView(err)
-        body.addView(btn(if (out) "Изъять" else "Внести", "primary") {
-            val sum = amount.text.toString().toBigDecimalOrNull()
+        body.addView(btn(if (collection) "Инкассировать" else if (out) "Изъять" else "Внести", "primary") {
+            val sum = amount.text.toString().replace(',', '.').toBigDecimalOrNull()
             if (sum == null || sum.signum() <= 0) {
                 err.text = "Введите сумму больше нуля"; err.visibility = View.VISIBLE
+            } else if (sum > java.math.BigDecimal("100000000")) {
+                err.text = "Слишком большая сумма"; err.visibility = View.VISIBLE
             } else if (!shiftBusy) {
                 shiftBusy = true
+                val type = if (collection) "collection" else if (out) "out" else "in"
+                val commentText = comment.text.toString().trim()
+                val sumKopecks = sum.movePointRight(2).setScale(0, java.math.RoundingMode.HALF_UP).toLong()
                 val cb: (String?) -> Unit = { e ->
                     shiftBusy = false
-                    if (e == null) { dialog.dismiss(); toastMsg(if (out) "Изъятие проведено" else "Внесение проведено") }
-                    else { err.text = e; err.visibility = View.VISIBLE }
+                    if (e == null) {
+                        dialog.dismiss()
+                        toastMsg(if (collection) "Инкассация проведена" else if (out) "Изъятие проведено" else "Внесение проведено")
+                        // журнал в backend: фискальный документ уже создан Эвотором; ошибка лога не отменяет операцию
+                        val sessionNo = shiftInfo?.number
+                        val clientId = java.util.UUID.randomUUID().toString()
+                        Thread {
+                            val r = ShiftApi.opsLog(type, sumKopecks, commentText, sessionNo, clientId)
+                            if (r is ShiftApi.Res.Fail) Log.w("ShiftOpsLog", "ops-log failed: ${r.message}")
+                        }.start()
+                        summaryRemote.state = "idle"; summaryRemote.key = null
+                        safeRender()
+                    } else { err.text = e; err.visibility = View.VISIBLE }
                 }
-                if (out) ru.sixthcup.evotor.shift.EvotorShift.cashOut(this, sum, comment.text.toString(), cb)
-                else ru.sixthcup.evotor.shift.EvotorShift.cashIn(this, sum, comment.text.toString(), cb)
+                if (out) ru.sixthcup.evotor.shift.EvotorShift.cashOut(this, sum, commentText, cb)
+                else ru.sixthcup.evotor.shift.EvotorShift.cashIn(this, sum, commentText, cb)
             }
         }, LinearLayout.LayoutParams(MATCH, dp(52)).apply { topMargin = dp(12) })
         dialog.setContentView(rootV)
@@ -5527,7 +5542,6 @@ class MainActivity : AppCompatActivity() {
         Fonts.apply(rootV)
         dialog.show()
     }
-
 
     // ── Данные смены с сервера: загрузка / ошибка / пусто / готово ──
     private class Remote<T> {
@@ -5537,11 +5551,12 @@ class MainActivity : AppCompatActivity() {
         var key: String? = null
     }
     private val tsRemote = Remote<Map<String, ShiftApi.TsDay>>()
-    private val wishRemote = Remote<ShiftApi.Wishes>()
+    private var tsStaffLinked: Boolean? = null
+    private var tsEmployeeName: String? = null
     private val teamRemote = Remote<List<ShiftApi.Member>>()
     private val summaryRemote = Remote<ShiftApi.Summary>()
-    private val breakRemote = Remote<ShiftApi.BreakRec?>()
-    private var wishSending = false
+    private val breakRemote = Remote<ShiftApi.BreakState>()
+    private var breakBusy = false
 
     /** Запускает загрузку, если для [key] данных ещё нет (или [force]). Ответ — в UI-потоке с перерисовкой. */
     private fun <T> ensureLoaded(r: Remote<T>, key: String, force: Boolean = false, isEmpty: (T) -> Boolean, fetch: () -> ShiftApi.Res<T>, onData: (T) -> Unit = {}) {
@@ -5592,17 +5607,14 @@ class MainActivity : AppCompatActivity() {
         val key = monthKey(tsYear, tsMonth)
         val last = java.util.Calendar.getInstance().apply { set(tsYear, tsMonth, 1) }.getActualMaximum(java.util.Calendar.DAY_OF_MONTH)
         ensureLoaded(tsRemote, key, force, isEmpty = { it.isEmpty() }, fetch = {
-            when (val r = ShiftApi.timesheet("$key-01", "$key-%02d".format(last))) {
-                is ShiftApi.Res.Ok -> ShiftApi.Res.Ok(r.value.associateBy { it.date })
+            when (val r = ShiftApi.timesheetPage("$key-01", "$key-%02d".format(last))) {
+                is ShiftApi.Res.Ok -> {
+                    tsStaffLinked = r.value.staffLinked
+                    tsEmployeeName = r.value.employeeName
+                    ShiftApi.Res.Ok(r.value.days.associateBy { it.date })
+                }
                 is ShiftApi.Res.Fail -> r
             }
-        })
-    }
-
-    private fun loadWishes(force: Boolean = false) {
-        val key = monthKey(wishYear, wishMonth)
-        ensureLoaded(wishRemote, key, force, isEmpty = { false }, fetch = { ShiftApi.wishes(key) }, onData = { w ->
-            wishSelected.clear(); w.days.mapNotNull { it.takeLast(2).toIntOrNull() }.forEach { wishSelected.add(it) }
         })
     }
 
@@ -5685,7 +5697,6 @@ class MainActivity : AppCompatActivity() {
                 "stats" -> "Моя статистика"
                 "team" -> "Команда"
                 "timesheet" -> "Табель"
-                "wishes" -> "Пожелания"
                 "breaks" -> "Перерывы"
                 "close" -> "Закрытие смены"
                 else -> when (shiftOpenState()) { true -> "Открыта"; false -> "Не открыта"; null -> "Статус неизвестен" }
@@ -5705,13 +5716,12 @@ class MainActivity : AppCompatActivity() {
         when (shiftView) {
             "home" -> renderShiftHome()
             "timesheet" -> renderShiftTimesheet()
-            "wishes" -> renderShiftWishes()
             "team" -> renderShiftTeam()
             "ops" -> renderShiftOps()
             "stats" -> renderShiftStats()
             "breaks" -> renderShiftBreaks()
             "close" -> renderShiftClose()
-            else -> renderShiftStub(shiftView)
+            else -> renderShiftHome()
         }
     }
 
@@ -5798,7 +5808,7 @@ class MainActivity : AppCompatActivity() {
             grid.addView(row, LinearLayout.LayoutParams(MATCH, WRAP).apply { bottomMargin = dp(8) })
         }
         pair(action("Операции", "Внесение, изъятие", "ops"), action("Моя статистика", "Чеки и выручка", "stats"))
-        pair(action("Команда", "Кто на смене", "team"), action("Табель", "Месяц и пожелания", "timesheet"))
+        pair(action("Команда", "Кто на смене", "team"), action("Табель", "План и факт", "timesheet"))
         pair(action("Перерывы", "Рекомендации и учёт", "breaks"), null)
         root.addView(grid)
 
@@ -5854,6 +5864,12 @@ class MainActivity : AppCompatActivity() {
         root.addView(store)
 
         loadTimesheet()
+        if (tsRemote.state == "ready" && tsStaffLinked == false) {
+            root.addView(TextView(this).apply {
+                text = "Касса не привязана к сотруднику — табель недоступен. Выберите кассу в админке 6.7."
+                textSize = 12f; setTextColor(UiKit.WARN); setPadding(0, dp(8), 0, dp(12))
+            })
+        }
         val data = tsRemote.data.orEmpty()
 
         fun navBtn(prev: Boolean, onClick: () -> Unit): View = FrameLayout(this).apply {
@@ -5950,118 +5966,16 @@ class MainActivity : AppCompatActivity() {
         })
     }
 
-    private fun renderShiftWishes() {
-        if (wishYear == 0) {
-            val c = java.util.Calendar.getInstance(); c.add(java.util.Calendar.MONTH, 1)
-            wishYear = c.get(java.util.Calendar.YEAR); wishMonth = c.get(java.util.Calendar.MONTH)
-        }
-        root.addView(shiftLocalBack("Назад к табелю") { shiftView = "timesheet" }, LinearLayout.LayoutParams(WRAP, WRAP).apply { bottomMargin = dp(10) })
-        loadWishes()
-        val w = wishRemote.data
-
-        val head = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, 0, 0, dp(10)) }
-        val hCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        hCol.addView(TextView(this).apply { text = "Пожелания на"; textSize = 10f; setTextColor(UiKit.MUTED) })
-        hCol.addView(TextView(this).apply { text = "${monthRu(wishMonth)} $wishYear"; textSize = 16f; weight(Fonts.STRONG); setTextColor(INK) })
-        head.addView(hCol, LinearLayout.LayoutParams(0, WRAP, 1f))
-        if (w != null) {
-            val (label, bg, fg) = when (w.status) {
-                "sent", "reviewing" -> Triple("Отправлено", UiKit.BRAND_SOFT, BRAND)
-                "approved", "accepted" -> Triple("Принято", UiKit.SUCCESS_SOFT, 0xFF15613D.toInt())
-                "rejected", "declined" -> Triple("Отклонено", UiKit.WARN_SOFT, UiKit.WARN)
-                "closed" -> Triple("Приём закрыт", UiKit.SURFACE_2, UiKit.MUTED)
-                "no_staff" -> Triple("Касса не привязана", UiKit.WARN_SOFT, UiKit.WARN)
-                else -> Triple("Открыто", UiKit.SUCCESS_SOFT, 0xFF15613D.toInt())
-            }
-            head.addView(TextView(this).apply {
-                text = label; textSize = 10f; weight(Fonts.STRONG); setTextColor(fg)
-                setPadding(dp(8), dp(4), dp(8), dp(4)); background = rounded(bg, 999, null)
-            })
-        }
-        root.addView(head)
-
-        if (!remoteStatus(wishRemote, "пожелания", "Приём пожеланий на этот месяц не открыт.") { loadWishes(true); safeRender() }) return
-        w!!
-
-        val rules = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; background = rounded(UiKit.SURFACE_2, 12, LINE); setPadding(dp(12), dp(10), dp(12), dp(10)) }
-        fun rule(label: String, value: String) {
-            val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-            col.addView(TextView(this).apply { text = label; textSize = 10f; setTextColor(UiKit.MUTED) })
-            col.addView(TextView(this).apply { text = value; textSize = 12f; weight(Fonts.STRONG); setTextColor(INK) })
-            rules.addView(col, LinearLayout.LayoutParams(0, WRAP, 1f))
-        }
-        rule("Приём до", w.deadline ?: "не указан")
-        rule("Лимит дат", w.limit?.toString() ?: "не указан")
-        root.addView(rules, LinearLayout.LayoutParams(MATCH, WRAP).apply { bottomMargin = dp(10) })
-
-        root.addView(TextView(this).apply {
-            text = "Выберите даты. Это пожелание, а не назначение выходных — решение принимает руководитель."
-            textSize = 12f; setTextColor(UiKit.MUTED); setPadding(0, 0, 0, dp(10))
-        })
-
-        val wd = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        listOf("Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс").forEach { d ->
-            wd.addView(TextView(this).apply { text = d; textSize = 10f; gravity = Gravity.CENTER; setTextColor(UiKit.MUTED) }, LinearLayout.LayoutParams(0, WRAP, 1f))
-        }
-        root.addView(wd, LinearLayout.LayoutParams(MATCH, WRAP).apply { bottomMargin = dp(4) })
-
-        val cal = java.util.Calendar.getInstance().apply { set(wishYear, wishMonth, 1) }
-        val daysInMonth = cal.getActualMaximum(java.util.Calendar.DAY_OF_MONTH)
-        val lead = (cal.get(java.util.Calendar.DAY_OF_WEEK) + 5) % 7
-        val editable = false
-        var day = 1
-        var cell = 0
-        repeat((lead + daysInMonth + 6) / 7) {
-            val week = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-            repeat(7) {
-                if (cell < lead || day > daysInMonth) {
-                    week.addView(View(this), LinearLayout.LayoutParams(0, dp(48), 1f).apply { setMargins(dp(2), dp(2), dp(2), dp(2)) })
-                } else {
-                    val d = day
-                    val on = d in wishSelected
-                    week.addView(TextView(this).apply {
-                        text = d.toString(); textSize = 13f; gravity = Gravity.CENTER; weight(Fonts.STRONG)
-                        setTextColor(if (on) WHITE else INK)
-                        background = rounded(if (on) INK else WHITE, 10, if (on) INK else LINE)
-                        alpha = if (editable) 1f else 0.7f
-                        isClickable = editable
-                        if (editable) setOnClickListener {
-                            if (d in wishSelected) wishSelected.remove(d)
-                            else if (w.limit != null && wishSelected.size >= w.limit) toastMsg("Лимит дат: ${w.limit}")
-                            else wishSelected.add(d)
-                            safeRender()
-                        }
-                    }, LinearLayout.LayoutParams(0, dp(48), 1f).apply { setMargins(dp(2), dp(2), dp(2), dp(2)) })
-                    day++
-                }
-                cell++
-            }
-            root.addView(week, LinearLayout.LayoutParams(MATCH, WRAP))
-        }
-
-        root.addView(TextView(this).apply {
-            text = "Выбрано ${wishSelected.size}" + if (wishSelected.isEmpty()) "" else ": " + wishSelected.joinToString(", ")
-            textSize = 12.5f; weight(Fonts.STRONG); setTextColor(INK); setPadding(0, dp(12), 0, dp(4))
-        })
-        root.addView(TextView(this).apply {
-            text = "Просмотр пожеланий. Отправка и правки отключены — изменения делает администратор в админке."
-            textSize = 11f; setTextColor(UiKit.MUTED); setPadding(0, dp(12), 0, 0)
-        })
-        root.addView(TextView(this).apply {
-            text = "Сроки, лимит и результат рассмотрения задаёт сервер. Приложение не назначает выходные само."
-            textSize = 10.5f; setTextColor(UiKit.MUTED); setPadding(0, dp(12), 0, 0)
-        })
-    }
-
     private fun renderShiftTeam() {
         root.addView(shiftLocalBack("Назад к смене") { shiftView = "home" }, LinearLayout.LayoutParams(WRAP, WRAP).apply { bottomMargin = dp(10) })
-        ensureLoaded(teamRemote, "team", isEmpty = { it.isEmpty() }, fetch = { ShiftApi.team() })
+        val teamKey = "team:${shiftInfo?.number ?: 0}"
+        ensureLoaded(teamRemote, teamKey, isEmpty = { it.isEmpty() }, fetch = { ShiftApi.team(shiftInfo?.number) })
         val meta = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, 0, 0, dp(12)) }
         meta.addView(TextView(this).apply { text = "Текущая смена"; textSize = 11f; setTextColor(UiKit.MUTED) }, LinearLayout.LayoutParams(0, WRAP, 1f))
         val list = teamRemote.data.orEmpty()
         if (teamRemote.state == "ready") meta.addView(TextView(this).apply { text = "${list.size} ${plural(list.size, "сотрудник", "сотрудника", "сотрудников")}"; textSize = 11f; weight(Fonts.STRONG); setTextColor(INK) })
         root.addView(meta)
-        if (!remoteStatus(teamRemote, "команда", "Сервер не вернул сотрудников на текущей смене.") { ensureLoaded(teamRemote, "team", true, { it.isEmpty() }, { ShiftApi.team() }); safeRender() }) return
+        if (!remoteStatus(teamRemote, "команда", "Сервер не вернул сотрудников на текущей смене.") { ensureLoaded(teamRemote, teamKey, true, { it.isEmpty() }, { ShiftApi.team(shiftInfo?.number) }); safeRender() }) return
         list.forEach { m ->
             val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(dp(12), dp(12), dp(12), dp(12)); background = rounded(WHITE, 14, LINE) }
             row.addView(AvatarView(this).apply { bind(m.name.first().uppercaseChar().toString(), solid = false, textSp = 13f) }, LinearLayout.LayoutParams(dp(36), dp(36)).apply { rightMargin = dp(10) })
@@ -6086,7 +6000,8 @@ class MainActivity : AppCompatActivity() {
             }
             root.addView(row, LinearLayout.LayoutParams(MATCH, WRAP).apply { bottomMargin = dp(8) })
         }
-        root.addView(TextView(this).apply { text = "Без рейтингов и сравнений. Данные только за текущую смену."; textSize = 10.5f; setTextColor(UiKit.MUTED); setPadding(0, dp(8), 0, 0) })
+        root.addView(btn("Обновить", "ghost") { ensureLoaded(teamRemote, teamKey, true, { it.isEmpty() }, { ShiftApi.team(shiftInfo?.number) }); safeRender() }, LinearLayout.LayoutParams(MATCH, dp(44)).apply { topMargin = dp(8) })
+        root.addView(TextView(this).apply { text = "Без рейтингов и сравнений. Данные текущей смены."; textSize = 10.5f; setTextColor(UiKit.MUTED); setPadding(0, dp(8), 0, 0) })
     }
 
     /**
@@ -6096,8 +6011,9 @@ class MainActivity : AppCompatActivity() {
      */
     private fun renderShiftOps() {
         root.addView(shiftLocalBack("Назад к смене") { shiftView = "home" }, LinearLayout.LayoutParams(WRAP, WRAP).apply { bottomMargin = dp(10) })
+        val summaryKey = "summary:${shiftInfo?.number ?: 0}"
+        ensureLoaded(summaryRemote, summaryKey, isEmpty = { false }, fetch = { ShiftApi.summary(shiftInfo?.number) })
 
-        // cash card — no invented amount
         val cash = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(14), dp(14), dp(14), dp(14))
@@ -6108,15 +6024,25 @@ class MainActivity : AppCompatActivity() {
             textSize = 10f
             setTextColor(UiKit.MUTED)
         })
+        val sum = summaryRemote.data
+        val bal = sum?.takeIf { summaryRemote.state == "ready" && it.sessionFound }?.cashBalanceKopecks
+        val cashText = when {
+            breakBusy -> "…"
+            summaryRemote.state == "ready" && sum != null && sum.sessionFound && bal != null -> rub(BigDecimal(bal).movePointLeft(2))
+            summaryRemote.state == "ready" && sum != null && !sum.sessionFound -> "смена не найдена"
+            summaryRemote.state == "error" -> "нет данных"
+            summaryRemote.state == "loading" || summaryRemote.state == "idle" -> "…"
+            else -> "нет данных"
+        }
         cash.addView(TextView(this).apply {
-            text = "см. Эвотор"
+            text = cashText
             textSize = 22f
             setOnest(true)
             setTextColor(INK)
             setPadding(0, dp(4), 0, 0)
         })
         cash.addView(TextView(this).apply {
-            text = "Сумму показывает штатный экран терминала"
+            text = "По данным Эвотора за текущую смену"
             textSize = 10.5f
             setTextColor(UiKit.MUTED)
             setPadding(0, dp(4), 0, 0)
@@ -6128,7 +6054,6 @@ class MainActivity : AppCompatActivity() {
             Op("Внесение", "Наличные в кассу", "in"),
             Op("Изъятие", "Выплата или изъятие наличных", "out"),
             Op("Инкассация", "Передача наличных", "collect"),
-            Op("X-отчёт", "Состояние смены без закрытия", "xreport"),
         )
         ops.forEach { op ->
             val row = LinearLayout(this).apply {
@@ -6140,9 +6065,9 @@ class MainActivity : AppCompatActivity() {
                 isFocusable = true
                 setOnClickListener {
                     when (op.key) {
-                        "in" -> showCashOpSheet(false)
-                        "out" -> showCashOpSheet(true)
-                        else -> toastMsg("«${op.title}» выполняется на штатном экране Эвотора: Меню → Касса.")
+                        "in" -> showCashOpSheet(false, false)
+                        "out" -> showCashOpSheet(true, false)
+                        "collect" -> showCashOpSheet(true, true)
                     }
                 }
             }
@@ -6165,7 +6090,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         root.addView(TextView(this).apply {
-            text = "Фискальные операции проводит Эвотор. Здесь — подготовка и подтверждение."
+            text = "Фискальные операции проводит Эвотор. Внесение, изъятие и инкассация выполняются через его команды; X-отчёт доступен на штатном экране Эвотора: Меню → Касса → Кассовые отчёты."
             textSize = 10.5f
             setTextColor(UiKit.MUTED)
             setPadding(0, dp(8), 0, 0)
@@ -6174,18 +6099,24 @@ class MainActivity : AppCompatActivity() {
 
     private fun renderShiftStats() {
         root.addView(shiftLocalBack("Назад к смене") { shiftView = "home" }, LinearLayout.LayoutParams(WRAP, WRAP).apply { bottomMargin = dp(10) })
-        ensureLoaded(summaryRemote, "summary", isEmpty = { it.receipts == null && it.revenueRub == null }, fetch = { ShiftApi.summary() })
-
-        // Один блок «текущая смена»: цифры сервера, если пришли; иначе — локальный счётчик этого терминала.
-        val server = summaryRemote.data?.takeIf { summaryRemote.state == "ready" }
+        val summaryKey = "summary:${shiftInfo?.number ?: 0}"
+        ensureLoaded(summaryRemote, summaryKey, isEmpty = { false }, fetch = { ShiftApi.summary(shiftInfo?.number) })
+        val ready = summaryRemote.state == "ready"
+        val server = summaryRemote.data?.takeIf { ready && it.sessionFound }
         val local = OrderQueueStore.tally(this, shiftInfo?.number)
         val useServer = server?.receipts != null
         val receipts = if (useServer) server!!.receipts!! else local.receipts
         val revenue: String = if (useServer) (server!!.revenueRub?.let { rub(BigDecimal(it)) } ?: "—") else rub(local.sumRub)
         val avg: String = if (useServer) (server!!.avgRub?.let { rub(BigDecimal(it)) } ?: "—") else (local.avgRub?.let { rub(it) } ?: "—")
 
+        val sourceLabel = when {
+            useServer -> "Текущая смена · данные Эвотора/сервера"
+            ready && server == null -> "Текущая смена · сервер не нашёл смену, считает этот терминал"
+            summaryRemote.state == "error" -> "Текущая смена · сервер недоступен, считает этот терминал"
+            else -> "Текущая смена · считает этот терминал"
+        }
         root.addView(TextView(this).apply {
-            text = if (useServer) "Текущая смена · данные сервера" else "Текущая смена · считает этот терминал"
+            text = sourceLabel
             textSize = 11f; setTextColor(UiKit.MUTED); setPadding(0, 0, 0, dp(12))
         })
         fun metric(value: String, label: String): View = LinearLayout(this).apply {
@@ -6205,9 +6136,16 @@ class MainActivity : AppCompatActivity() {
             ?: g2.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
         root.addView(g2, LinearLayout.LayoutParams(MATCH, WRAP).apply { bottomMargin = dp(12) })
 
-        // График — только если есть хотя бы две точки с сервера.
+        if (useServer && (server!!.cashKopecks != null || server.cardKopecks != null)) {
+            val c = server.cashKopecks?.let { rub(BigDecimal(it).movePointLeft(2)) } ?: "—"
+            val k = server.cardKopecks?.let { rub(BigDecimal(it).movePointLeft(2)) } ?: "—"
+            root.addView(TextView(this).apply {
+                text = "Наличные $c · безналичные $k"
+                textSize = 12f; setTextColor(UiKit.INK_2); setPadding(0, 0, 0, dp(10))
+            })
+        }
         val hourly = server?.hourly.orEmpty()
-        if (hourly.size >= 2) {
+        if (useServer && hourly.size >= 2) {
             val maxV = hourly.maxOf { it.second }.coerceAtLeast(1)
             val chart = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(14), dp(14), dp(14), dp(14)); background = rounded(WHITE, 16, LINE) }
             chart.addView(TextView(this).apply { text = "Выручка по часам"; textSize = 13f; weight(Fonts.STRONG); setTextColor(INK); setPadding(0, 0, 0, dp(10)) })
@@ -6222,7 +6160,7 @@ class MainActivity : AppCompatActivity() {
             root.addView(chart, LinearLayout.LayoutParams(MATCH, WRAP).apply { bottomMargin = dp(12) })
         }
         val top = server?.top.orEmpty()
-        if (top.isNotEmpty()) {
+        if (useServer && top.isNotEmpty()) {
             val card = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(14), dp(14), dp(14), dp(14)); background = rounded(WHITE, 16, LINE) }
             card.addView(TextView(this).apply { text = "Топ за смену"; textSize = 13f; weight(Fonts.STRONG); setTextColor(INK); setPadding(0, 0, 0, dp(6)) })
             top.take(3).forEach { (n, q) ->
@@ -6234,35 +6172,82 @@ class MainActivity : AppCompatActivity() {
             root.addView(card)
         }
         if (summaryRemote.state == "error") root.addView(TextView(this).apply {
-            text = "Сервер недоступен — показаны только чеки этого терминала."; textSize = 10.5f; setTextColor(UiKit.MUTED); setPadding(0, dp(8), 0, dp(4))
+            text = "Сервер недоступен — показаны только чеки этого терминала."
+            textSize = 10.5f; setTextColor(UiKit.MUTED); setPadding(0, dp(8), 0, dp(4))
         })
-        root.addView(btn("Обновить", "ghost") { ensureLoaded(summaryRemote, "summary", true, { it.receipts == null && it.revenueRub == null }, { ShiftApi.summary() }); safeRender() }, LinearLayout.LayoutParams(MATCH, dp(44)).apply { topMargin = dp(10) })
+        root.addView(btn("Обновить", "ghost") {
+            ensureLoaded(summaryRemote, summaryKey, true, { false }, { ShiftApi.summary(shiftInfo?.number) }); safeRender()
+        }, LinearLayout.LayoutParams(MATCH, dp(44)).apply { topMargin = dp(10) })
     }
 
     private fun renderShiftBreaks() {
         root.addView(shiftLocalBack("Назад к смене") { shiftView = "home" }, LinearLayout.LayoutParams(WRAP, WRAP).apply { bottomMargin = dp(10) })
-        ensureLoaded(breakRemote, "break", isEmpty = { it == null }, fetch = { ShiftApi.breakRecommendation() })
-        val rec = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(14), dp(14), dp(14), dp(14)); background = rounded(WHITE, 16, LINE) }
-        rec.addView(TextView(this).apply { text = "РЕКОМЕНДАЦИЯ"; textSize = 10f; weight(Fonts.SEMIBOLD); setTextColor(UiKit.MUTED); letterSpacing = 0.08f })
+        val key = "break:${shiftInfo?.number ?: 0}"
+        ensureLoaded(breakRemote, key, isEmpty = { false }, fetch = { ShiftApi.breakState() })
+        val card = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(14), dp(14), dp(14), dp(14)); background = rounded(WHITE, 16, LINE) }
         val r = breakRemote.data
         when {
-            breakRemote.state == "ready" && r != null -> {
-                rec.addView(TextView(this).apply { text = "${r.from}–${r.to}"; textSize = 22f; weight(Fonts.BOLD); setTextColor(INK); setPadding(0, dp(6), 0, 0) })
-                r.reason?.let { why -> rec.addView(TextView(this).apply { text = why; textSize = 12f; setTextColor(UiKit.MUTED); setPadding(0, dp(6), 0, 0) }) }
+            breakRemote.state == "error" -> {
+                card.addView(TextView(this).apply { text = "Не удалось загрузить: ${breakRemote.error ?: "нет связи"}"; textSize = 13f; setTextColor(INK); setPadding(0, dp(6), 0, 0) })
             }
-            breakRemote.state == "loading" || breakRemote.state == "idle" ->
-                rec.addView(TextView(this).apply { text = "Загрузка…"; textSize = 14f; setTextColor(UiKit.MUTED); setPadding(0, dp(6), 0, 0) })
-            breakRemote.state == "error" ->
-                rec.addView(TextView(this).apply { text = "Не удалось загрузить: ${breakRemote.error ?: "нет связи"}"; textSize = 13f; setTextColor(INK); setPadding(0, dp(6), 0, 0) })
-            else ->
-                rec.addView(TextView(this).apply { text = "Рекомендаций пока нет"; textSize = 15f; weight(Fonts.STRONG); setTextColor(INK); setPadding(0, dp(6), 0, 0) })
+            breakRemote.state == "loading" || breakRemote.state == "idle" -> {
+                card.addView(TextView(this).apply { text = "Загрузка…"; textSize = 14f; setTextColor(UiKit.MUTED); setPadding(0, dp(6), 0, 0) })
+            }
+            r != null && !r.staffLinked -> {
+                card.addView(TextView(this).apply { text = "Касса не привязана к сотруднику — перерыв недоступен."; textSize = 14f; setTextColor(UiKit.WARN); setPadding(0, dp(6), 0, 0) })
+            }
+            r != null -> {
+                if (r.activeStart != null) {
+                    card.addView(TextView(this).apply { text = "ПЕРЕРЫВ ИДЁТ"; textSize = 10f; weight(Fonts.SEMIBOLD); setTextColor(UiKit.MUTED); letterSpacing = 0.08f })
+                    card.addView(TextView(this).apply { text = "Начало ${r.activeStart}"; textSize = 20f; weight(Fonts.BOLD); setTextColor(INK); setPadding(0, dp(6), 0, 0) })
+                } else {
+                    card.addView(TextView(this).apply { text = "РЕКОМЕНДАЦИЯ"; textSize = 10f; weight(Fonts.SEMIBOLD); setTextColor(UiKit.MUTED); letterSpacing = 0.08f })
+                    if (r.recommendation != null) {
+                        card.addView(TextView(this).apply { text = "${r.recommendation.from}–${r.recommendation.to}"; textSize = 22f; weight(Fonts.BOLD); setTextColor(INK); setPadding(0, dp(6), 0, 0) })
+                        r.recommendation.reason?.let { why -> card.addView(TextView(this).apply { text = why; textSize = 12f; setTextColor(UiKit.MUTED); setPadding(0, dp(6), 0, 0) }) }
+                    } else {
+                        card.addView(TextView(this).apply { text = "Рекомендаций пока нет"; textSize = 15f; weight(Fonts.STRONG); setTextColor(INK); setPadding(0, dp(6), 0, 0) })
+                    }
+                }
+                if (r.actualStart != null && r.activeStart == null) {
+                    val end = r.actualEnd ?: "—"
+                    val mins = r.actualMinutes?.let { " · $it мин" } ?: ""
+                    card.addView(TextView(this).apply { text = "Последний перерыв: ${r.actualStart}–$end$mins"; textSize = 11f; setTextColor(UiKit.MUTED); setPadding(0, dp(8), 0, 0) })
+                }
+                if (r.status == "done" && r.activeStart == null && card.childCount == 1) {
+                    card.addView(TextView(this).apply { text = "Перерыв завершён"; textSize = 12f; setTextColor(UiKit.MUTED); setPadding(0, dp(6), 0, 0) })
+                }
+            }
         }
-        root.addView(rec, LinearLayout.LayoutParams(MATCH, WRAP).apply { bottomMargin = dp(12) })
+        root.addView(card, LinearLayout.LayoutParams(MATCH, WRAP).apply { bottomMargin = dp(12) })
+        val state = breakRemote.data
+        if (breakRemote.state == "ready" && state?.staffLinked == true) {
+            val active = state.activeStart != null
+            root.addView(btn(if (active) "Завершить перерыв" else "Начать перерыв", if (active) "primary" else "ghost") {
+                if (!breakBusy) {
+                    breakBusy = true
+                    Thread {
+                        val res = if (active) ShiftApi.endBreak() else ShiftApi.startBreak()
+                        runOnUiThread {
+                            breakBusy = false
+                            when (res) {
+                                is ShiftApi.Res.Ok -> {
+                                    breakRemote.data = res.value; breakRemote.state = "ready"; breakRemote.key = key
+                                    toastMsg(if (active) "Перерыв завершён" else "Перерыв начат")
+                                    safeRender()
+                                }
+                                is ShiftApi.Res.Fail -> toastMsg(res.message)
+                            }
+                        }
+                    }.start()
+                }
+            }, LinearLayout.LayoutParams(MATCH, dp(52)).apply { bottomMargin = dp(8) })
+        }
         if (breakRemote.state != "loading") root.addView(btn("Обновить", "ghost") {
-            ensureLoaded(breakRemote, "break", true, { it == null }, { ShiftApi.breakRecommendation() }); safeRender()
+            ensureLoaded(breakRemote, key, true, { false }, { ShiftApi.breakState() }); safeRender()
         }, LinearLayout.LayoutParams(MATCH, dp(44)))
         root.addView(TextView(this).apply {
-            text = "Окно перерыва рассчитывает сервер по загрузке точки. Фиксация перерывов на кассе не ведётся."
+            text = "Рекомендация рассчитывается сервером по загрузке точки. Начало и завершение перерыва фиксируются на сервере."
             textSize = 10.5f; setTextColor(UiKit.MUTED); setPadding(0, dp(12), 0, 0)
         })
     }
@@ -6272,97 +6257,48 @@ class MainActivity : AppCompatActivity() {
      */
     private fun renderShiftClose() {
         root.addView(shiftLocalBack("Назад к смене") { shiftView = "home" }, LinearLayout.LayoutParams(WRAP, WRAP).apply { bottomMargin = dp(10) })
-
+        val isOpen = shiftOpenState()
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(18), dp(16), dp(18))
             background = rounded(WHITE, 16, LINE)
         }
-        card.addView(TextView(this).apply {
-            text = "Закрытие смены"
-            textSize = 18f
-            setOnest(true)
-            setTextColor(INK)
-        })
+        card.addView(TextView(this).apply { text = "Закрытие смены"; textSize = 18f; setOnest(true); setTextColor(INK) })
         card.addView(TextView(this).apply {
             text = "Закрытие смены проводит Эвотор: будет снят и напечатан Z-отчёт. После закрытия приём заказов недоступен до следующего открытия."
-            textSize = 12.5f
-            setTextColor(UiKit.MUTED)
-            setPadding(0, dp(10), 0, 0)
+            textSize = 12.5f; setTextColor(UiKit.MUTED); setPadding(0, dp(10), 0, 0)
         })
         card.addView(TextView(this).apply {
             text = "Перед закрытием проверьте: чеки отправлены, наличные сверены, перерыв завершён."
-            textSize = 12f
-            setTextColor(UiKit.INK_2)
-            setPadding(0, dp(10), 0, 0)
+            textSize = 12f; setTextColor(UiKit.INK_2); setPadding(0, dp(10), 0, 0)
         })
+        if (isOpen == false) {
+            card.addView(TextView(this).apply { text = "Смена уже закрыта."; textSize = 12f; setTextColor(UiKit.WARN); setPadding(0, dp(10), 0, 0) })
+        }
         root.addView(card, LinearLayout.LayoutParams(MATCH, WRAP).apply { bottomMargin = dp(14) })
-
         root.addView(TextView(this).apply {
             text = "Закрыть смену (Z-отчёт)"
-            textSize = 13f
-            setOnest(true)
-            gravity = Gravity.CENTER
-            setTextColor(WHITE)
-            background = rounded(BRAND, 14, null)
-            isClickable = true
+            textSize = 13f; setOnest(true); gravity = Gravity.CENTER; setTextColor(WHITE)
+            background = rounded(BRAND, 14, null); isClickable = true
             setOnClickListener {
-                if (!shiftBusy) {
-                    shiftBusy = true
-                    ru.sixthcup.evotor.shift.EvotorShift.closeShiftZ(this@MainActivity) { e ->
-                        shiftBusy = false
-                        toastMsg(e ?: "Смена закрыта, Z-отчёт напечатан")
-                        loadShiftInfo()
+                if (isOpen != true) { toastMsg("Смена не открыта или статус неизвестен"); return@setOnClickListener }
+                if (shiftBusy) return@setOnClickListener
+                AlertDialog.Builder(this@MainActivity)
+                    .setTitle("Закрыть смену?")
+                    .setMessage("Эвотор снимет Z-отчёт. После закрытия продажи будут недоступны до открытия новой смены.")
+                    .setPositiveButton("Закрыть смену") { _, _ ->
+                        shiftBusy = true
+                        ru.sixthcup.evotor.shift.EvotorShift.closeShiftZ(this@MainActivity) { e ->
+                            shiftBusy = false
+                            toastMsg(e ?: "Смена закрыта, Z-отчёт напечатан")
+                            loadShiftInfo()
+                            summaryRemote.state = "idle"; summaryRemote.key = null
+                        }
                     }
-                }
+                    .setNegativeButton("Отмена", null)
+                    .show()
             }
         }, LinearLayout.LayoutParams(MATCH, dp(52)))
-    }
-
-    private fun renderShiftStub(view: String) {
-        val title = when (view) {
-            "ops" -> "Операции"
-            "stats" -> "Моя статистика"
-            "team" -> "Команда"
-            "timesheet" -> "Табель"
-            "breaks" -> "Перерывы"
-            "close" -> "Закрытие смены"
-            else -> view
-        }
-        val note = when (view) {
-            "ops" -> "Внесение / изъятие / X-отчёт — через штатные команды Эвотора. UI-форма и вызовы — следующие блоки."
-            "stats" -> "Нужен API: выручка и число чеков за смену сотрудника. Без API цифры не показываем."
-            "team" -> "Read-only список кто на смене. Источник — бэкенд staff/shift (ещё не подключён)."
-            "timesheet" -> "Календарь месяца + статусы дней. Read-only на кассе; правки в админке. API — следующий блок."
-            "breaks" -> "Рекомендации и фиксация перерывов — с бэкенда."
-            "close" -> "Закрытие фискальной смены — только штатный экран Эвотора. Здесь будет подготовка/напоминание."
-            else -> ""
-        }
-        root.addView(shiftLocalBack("Назад к смене") { shiftView = "home" }, LinearLayout.LayoutParams(WRAP, WRAP).apply { bottomMargin = dp(10) })
-        val card = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(16), dp(16), dp(16))
-            background = rounded(WHITE, 16, LINE)
-        }
-        card.addView(TextView(this).apply {
-            text = title
-            textSize = 18f
-            setOnest(true)
-            setTextColor(INK)
-        })
-        card.addView(TextView(this).apply {
-            text = note
-            textSize = 12.5f
-            setTextColor(UiKit.MUTED)
-            setPadding(0, dp(8), 0, 0)
-        })
-        card.addView(TextView(this).apply {
-            text = "Экран-заглушка · дизайн index сохранён в плане блоков 12+"
-            textSize = 10.5f
-            setTextColor(UiKit.INK_2)
-            setPadding(0, dp(12), 0, 0)
-        })
-        root.addView(card)
     }
 
     // ── Очередь бариста (локально на терминале) ──

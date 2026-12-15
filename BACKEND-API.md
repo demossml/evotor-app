@@ -104,6 +104,30 @@
 ### `POST /api/devices/shift/ops-log` (необязательно, приложением пока не вызывается)
 Копия внесения/изъятия для вашей отчётности: `{ "type": "in|out", "sumRub": 1000, "comment": "...", "at": 1730000000 }`. Фискальный документ создаёт Эвотор.
 
+### Смена: актуальные поля (2026-12-15)
+`GET /api/devices/shift/summary?sessionNumber=<номер смены>`:
+- ищет текущую открытую смену в `cash_shifts` по `sessionNumber`/точке, а не считает от полуночи сервера;
+- возвращает `sessionFound`, `shift` (`status/sessionId/sessionNumber/openedAt/...`), `cashKopecks`, `cardKopecks`, `cashBalanceKopecks`, `hourly`, `top` и старые aliases `receipts/revenueRub/avgReceiptRub`;
+- если смена не найдена — `sessionFound:false`, APK использует локальный tally терминала.
+
+`GET /api/devices/shift/team?sessionNumber=<...>` — `shiftOpen`, `people[].status` (`on_shift|planned|off`), чеки/выручка за текущую смену.
+
+`GET /api/devices/breaks/recommendation`:
+```json
+{ "ok": true, "staffLinked": true, "status": "recommended",
+  "recommendation": { "from": "14:30", "to": "14:50", "reason": "..." },
+  "active": { "start": "14:31", "startedAt": 173... },
+  "actual": { "start": "14:31", "end": null, "minutes": null } }
+```
+`POST /api/devices/shift/breaks/start` и `/end` — фиксация факта; повторный start или end без start → `409`.
+
+`POST /api/devices/shift/ops-log` — журнал уже проведённых Эвотором операций:
+```json
+{ "type": "in|out|collection", "sumKopecks": 100000, "comment": "...",
+  "sessionNumber": "123", "clientId": "uuid" }
+```
+Повтор с тем же `clientId` идемпотентен. Фискальные документы создаёт только Эвотор SDK.
+
 ## F. Номер заказа и очередь
 Номер to-go (01…99) и очередь бариста **ведутся локально на кассе** (SharedPreferences) — бэкенд не нужен. Нумерация начинается с 01 при новой смене Эвотора (номер смены из `SystemStateApi`), а если Эвотор номер не отдал — с 00:00. Это не номер фискального чека.
 Опционально: поле `isFood: true|false` в `products[]` каталога — явный признак еды для рекомендаций (иначе по метке `#food`, группе/категории «Еда/Выпечка/Десерты» и словам в названии).

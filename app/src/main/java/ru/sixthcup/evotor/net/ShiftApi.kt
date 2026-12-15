@@ -40,31 +40,71 @@ object ShiftApi {
 
     data class BreakRec(val from: String, val to: String, val reason: String?)
 
+    data class BreakState(
+        val recommendation: BreakRec?,
+        val activeStart: String?,
+        val activeStartedAt: Long?,
+        val actualStart: String?,
+        val actualEnd: String?,
+        val actualMinutes: Int?,
+        val status: String?,
+        val staffLinked: Boolean,
+    )
+
     data class Member(val name: String, val role: String?, val receipts: Int?, val revenueRub: Int?, val status: String? = null)
 
     data class Summary(
         val receipts: Int?, val revenueRub: Int?, val avgRub: Int?, val drinksPct: Int?,
         val hourly: List<Pair<Int, Int>>, val top: List<Pair<String, Int>>,
+        val sessionFound: Boolean = true,
+        val status: String? = null,
+        val cashKopecks: Int? = null,
+        val cardKopecks: Int? = null,
+        val cashBalanceKopecks: Int? = null,
+        val source: String? = null,
+        val sessionNumber: String? = null,
     )
+
+    data class TimesheetPage(val days: List<TsDay>, val staffLinked: Boolean, val employeeName: String?)
 
     // ── запросы ──
     fun timesheet(fromIso: String, toIso: String): Res<List<TsDay>> =
         call("GET", "/api/devices/timesheet?from=$fromIso&to=$toIso", null).map { parseTimesheet(it) }
 
-    fun wishes(month: String): Res<Wishes> =
-        call("GET", "/api/devices/timesheet/wishes?month=$month", null).map { parseWishes(it, month) }
-
-    fun sendWishes(month: String, days: List<String>): Res<Wishes> {
-        val body = JSONObject().put("month", month).put("days", JSONArray(days))
-        return call("POST", "/api/devices/timesheet/wishes", body.toString()).map { parseWishes(it, month) }
-    }
+    fun timesheetPage(fromIso: String, toIso: String): Res<TimesheetPage> =
+        call("GET", "/api/devices/timesheet?from=$fromIso&to=$toIso", null).map { parseTimesheetPage(it) }
 
     fun breakRecommendation(): Res<BreakRec?> =
         call("GET", "/api/devices/breaks/recommendation", null).map { parseBreak(it) }
 
-    fun team(): Res<List<Member>> = call("GET", "/api/devices/shift/team", null).map { parseTeam(it) }
+    fun breakState(): Res<BreakState> =
+        call("GET", "/api/devices/breaks/recommendation", null).map { parseBreakState(it) }
 
-    fun summary(): Res<Summary> = call("GET", "/api/devices/shift/summary", null).map { parseSummary(it) }
+    fun startBreak(): Res<BreakState> =
+        call("POST", "/api/devices/shift/breaks/start", "{}").map { parseBreakState(it) }
+
+    fun endBreak(): Res<BreakState> =
+        call("POST", "/api/devices/shift/breaks/end", "{}").map { parseBreakState(it) }
+
+    fun team(sessionNumber: Long? = null): Res<List<Member>> {
+        val q = sessionNumber?.let { "?sessionNumber=$it" } ?: ""
+        return call("GET", "/api/devices/shift/team$q", null).map { parseTeam(it) }
+    }
+
+    fun summary(sessionNumber: Long? = null): Res<Summary> {
+        val q = sessionNumber?.let { "?sessionNumber=$it" } ?: ""
+        return call("GET", "/api/devices/shift/summary$q", null).map { parseSummary(it) }
+    }
+
+    fun opsLog(type: String, sumKopecks: Long, comment: String?, sessionNumber: Long?, clientId: String): Res<Boolean> {
+        val body = JSONObject()
+            .put("type", type)
+            .put("sumKopecks", sumKopecks)
+            .put("comment", comment ?: "")
+            .put("clientId", clientId)
+        if (sessionNumber != null) body.put("sessionNumber", sessionNumber.toString())
+        return call("POST", "/api/devices/shift/ops-log", body.toString()).map { it.optBoolean("ok", true) }
+    }
 
     // ── разбор (чистые функции, покрыты тестами) ──
     fun parseTimesheet(o: JSONObject): List<TsDay> {
@@ -84,6 +124,35 @@ object ShiftApi {
                 actualNames = names, actualMinutes = actualMinutes, match = d.optStr("match"), warnings = warnings,
             )
         }
+    }
+
+    fun parseTimesheetPage(o: JSONObject): TimesheetPage = TimesheetPage(
+        days = parseTimesheet(o),
+        staffLinked = if (o.has("staffLinked")) o.optBoolean("staffLinked", true) else true,
+        employeeName = o.optStr("employeeName"),
+    )
+
+    fun parseBreakState(o: JSONObject): BreakState {
+        val rec = if (o.has("recommendation") && !o.isNull("recommendation")) {
+            val r = o.optJSONObject("recommendation")
+            if (r != null) {
+                val from = r.optStr("from") ?: r.optStr("start")
+                val to = r.optStr("to") ?: r.optStr("end")
+                if (from != null && to != null) BreakRec(from, to, r.optStr("reason") ?: r.optStr("hint")) else null
+            } else null
+        } else parseBreak(o)
+        val active = o.optJSONObject("active")
+        val actual = o.optJSONObject("actual")
+        return BreakState(
+            recommendation = rec,
+            activeStart = active?.optStr("start"),
+            activeStartedAt = active?.optLongOrNull("startedAt"),
+            actualStart = actual?.optStr("start"),
+            actualEnd = actual?.optStr("end"),
+            actualMinutes = actual?.optIntOrNull("minutes"),
+            status = o.optStr("status"),
+            staffLinked = if (o.has("staffLinked")) o.optBoolean("staffLinked", true) else true,
+        )
     }
 
     fun parseWishes(o: JSONObject, month: String): Wishes {
@@ -119,20 +188,26 @@ object ShiftApi {
     fun parseSummary(o: JSONObject): Summary {
         val h = o.optJSONArray("hourly") ?: JSONArray()
         val t = o.optJSONArray("top") ?: JSONArray()
+        val shift = o.optJSONObject("shift")
         return Summary(
-            receipts = o.optIntOrNull("receipts"), revenueRub = o.optIntOrNull("revenueRub"),
-            avgRub = o.optIntOrNull("avgReceiptRub"), drinksPct = o.optIntOrNull("drinksSharePct"),
+            receipts = o.optIntOrNull("receipts") ?: o.optIntOrNull("receiptsCount"),
+            revenueRub = o.optIntOrNull("revenueRub"),
+            avgRub = o.optIntOrNull("avgReceiptRub"),
+            drinksPct = o.optIntOrNull("drinksSharePct"),
             hourly = (0 until h.length()).mapNotNull { i -> h.optJSONObject(i)?.let { it.optIntOrNull("hour")?.let { hr -> hr to (it.optIntOrNull("revenueRub") ?: 0) } } },
             top = (0 until t.length()).mapNotNull { i -> t.optJSONObject(i)?.let { x -> x.optStr("name")?.let { n -> n to (x.optIntOrNull("qty") ?: 0) } } },
+            sessionFound = if (o.has("sessionFound")) o.optBoolean("sessionFound", true) else true,
+            status = o.optStr("status") ?: shift?.optStr("status"),
+            cashKopecks = o.optIntOrNull("cashKopecks"),
+            cardKopecks = o.optIntOrNull("cardKopecks"),
+            cashBalanceKopecks = o.optIntOrNull("cashBalanceKopecks"),
+            source = o.optStr("source"),
+            sessionNumber = shift?.optStr("sessionNumber") ?: o.optStr("sessionNumber"),
         )
     }
 
     // ── HTTP ──
     private fun call(method: String, path: String, body: String?): Res<JSONObject> {
-        if (DeviceAuthPolicy.blockedError(DeviceHeaders.ensureStoreUuid()) != null) {
-            Log.w("ShiftApi", "$method $path blocked missing_store")
-            return Res.Fail(DeviceAuthPolicy.missingStoreMessage())
-        }
         return try {
             val conn = URL(BuildConfig.API_BASE_URL.trimEnd('/') + path).openConnection() as HttpURLConnection
             conn.requestMethod = method
@@ -180,4 +255,7 @@ object ShiftApi {
 
     private fun JSONObject.optIntOrNull(k: String): Int? =
         if (!has(k) || isNull(k)) null else if (get(k) is Number) optDouble(k).toInt() else null
+
+    private fun JSONObject.optLongOrNull(k: String): Long? =
+        if (!has(k) || isNull(k)) null else if (get(k) is Number) optDouble(k).toLong() else null
 }
