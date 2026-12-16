@@ -5553,6 +5553,7 @@ class MainActivity : AppCompatActivity() {
     private val tsRemote = Remote<Map<String, ShiftApi.TsDay>>()
     private var tsStaffLinked: Boolean? = null
     private var tsEmployeeName: String? = null
+    private var tsStoreName: String? = null
     private var tsPublished: Boolean? = null
     private val teamRemote = Remote<List<ShiftApi.Member>>()
     private val summaryRemote = Remote<ShiftApi.Summary>()
@@ -5612,6 +5613,7 @@ class MainActivity : AppCompatActivity() {
                 is ShiftApi.Res.Ok -> {
                     tsStaffLinked = r.value.staffLinked
                     tsEmployeeName = r.value.employeeName
+                    tsStoreName = r.value.storeName
                     tsPublished = r.value.published
                     ShiftApi.Res.Ok(r.value.days.associateBy { it.date })
                 }
@@ -5620,6 +5622,18 @@ class MainActivity : AppCompatActivity() {
         })
     }
 
+    private fun hoursLabel(minutes: Int): String {
+        if (minutes <= 0) return "0 ч"
+        val h = minutes / 60
+        val m = minutes % 60
+        return if (m == 0) "$h ч" else "$h ч $m мин"
+    }
+    private fun planHours(from: String?, to: String?): String {
+        if (from == null || to == null) return ""
+        val a = from.split(":").let { (it.getOrNull(0)?.toIntOrNull() ?: 0) * 60 + (it.getOrNull(1)?.toIntOrNull() ?: 0) }
+        val b = to.split(":").let { (it.getOrNull(0)?.toIntOrNull() ?: 0) * 60 + (it.getOrNull(1)?.toIntOrNull() ?: 0) }
+        return hoursLabel(maxOf(0, b - a))
+    }
     private fun dayText(d: ShiftApi.TsDay?): String {
         if (d == null) return "—"
         if (d.status.isBlank() && (d.actualMinutes > 0 || d.actualNames.isNotEmpty())) return "факт"
@@ -5629,7 +5643,11 @@ class MainActivity : AppCompatActivity() {
             "off" -> "вых"
             "vacation" -> "отп"
             "sick" -> "бол"
-            else -> d.from?.take(2)?.let { f -> d.to?.take(2)?.let { t -> "$f–$t" } } ?: "смена"
+            else -> when {
+                d.from == null || d.to == null -> "смена"
+                d.from.endsWith(":00") && d.to.endsWith(":00") -> "${d.from.take(2)}–${d.to.take(2)}"
+                else -> "${d.from.take(5)}–${d.to.take(5)}"
+            }
         }
     }
 
@@ -5639,13 +5657,18 @@ class MainActivity : AppCompatActivity() {
             "off" -> "Выходной"
             "vacation" -> "Отпуск"
             "sick" -> "Больничный"
-            else -> "План: смена" + (if (d?.from != null && d?.to != null) " ${d.from}–${d.to}" else "")
+            else -> "План" + (if (!d?.planEmployeeName.isNullOrBlank()) ": ${d!!.planEmployeeName}" else "") + (if (d?.from != null && d?.to != null) " ${d?.from}–${d?.to}" else "") + (if (d?.from != null && d?.to != null) " · ${planHours(d?.from, d?.to)}" else "")
         }
         val fact = if (d?.actualNames?.isNotEmpty() == true) {
-            "\nФакт: " + d.actualNames.joinToString(", ") + " · " + (d.actualMinutes / 60) + " ч " + (d.actualMinutes % 60) + " мин"
+            "\nФакт" + (if (d?.manualFact == true) " (ручной)" else "") + ": " + d!!.actualNames.joinToString(", ") + " · " + hoursLabel(d.actualMinutes)
         } else if ((d?.actualMinutes ?: 0) > 0) {
-            "\nФакт: " + (d!!.actualMinutes / 60) + " ч " + (d.actualMinutes % 60) + " мин"
+            "\nФакт" + (if (d?.manualFact == true) " (ручной)" else "") + ": " + hoursLabel(d!!.actualMinutes)
         } else ""
+        val approval = when {
+            d?.approvalStatus == "pending" || d?.replacementPending == true -> "\nЗамена требует утверждения"
+            d?.approvalStatus == "approved" -> "\nЗамена утверждена"
+            else -> ""
+        }
         val match = when (d?.match) {
             "absent" -> "\nНе вышел"
             "replacement" -> "\nЗамена"
@@ -5656,7 +5679,7 @@ class MainActivity : AppCompatActivity() {
             else -> ""
         }
         val warnings = if (d?.warnings?.isNotEmpty() == true) "\n" + d.warnings.joinToString("; ") else ""
-        return plan + fact + match + warnings + (d?.note?.let { "\n$it" } ?: "")
+        return plan + fact + approval + match + warnings + (d?.note?.let { "\n$it" } ?: "")
     }
 
     private fun closeButtonBack(label: String, onClick: () -> Unit): View = LinearLayout(this).apply {
@@ -5860,8 +5883,8 @@ class MainActivity : AppCompatActivity() {
             addView(icon(this@MainActivity, R.drawable.ic_store, 16f, UiKit.INK_2), FrameLayout.LayoutParams(dp(16), dp(16), Gravity.CENTER))
         }, LinearLayout.LayoutParams(dp(28), dp(28)).apply { rightMargin = dp(9) })
         val storeCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        storeCol.addView(TextView(this).apply { text = "6.7 Coffee"; textSize = 12f; weight(Fonts.STRONG); setTextColor(INK) })
-        storeCol.addView(TextView(this).apply { text = "Только ваша точка"; textSize = 10f; setTextColor(UiKit.MUTED) })
+        storeCol.addView(TextView(this).apply { text = tsStoreName ?: "6.7 Coffee"; textSize = 12f; weight(Fonts.STRONG); setTextColor(INK) })
+        storeCol.addView(TextView(this).apply { text = listOfNotNull(tsEmployeeName, "только ваша точка").joinToString(" · "); textSize = 10f; setTextColor(UiKit.MUTED) })
         store.addView(storeCol, LinearLayout.LayoutParams(0, WRAP, 1f))
         root.addView(store)
 

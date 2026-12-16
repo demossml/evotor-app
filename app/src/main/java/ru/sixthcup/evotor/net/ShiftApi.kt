@@ -30,6 +30,10 @@ object ShiftApi {
         val actualMinutes: Int = 0,
         val match: String? = null,
         val warnings: List<String> = emptyList(),
+        val planEmployeeName: String? = null,
+        val approvalStatus: String? = null,
+        val replacementPending: Boolean = false,
+        val manualFact: Boolean = false,
     ) {
         /** Номер дня месяца из `yyyy-MM-dd`. */
         val day: Int get() = date.takeLast(2).toIntOrNull() ?: 0
@@ -65,7 +69,7 @@ object ShiftApi {
         val sessionNumber: String? = null,
     )
 
-    data class TimesheetPage(val days: List<TsDay>, val staffLinked: Boolean, val employeeName: String?, val published: Boolean = true, val readOnly: Boolean = true)
+    data class TimesheetPage(val days: List<TsDay>, val staffLinked: Boolean, val employeeName: String?, val published: Boolean = true, val readOnly: Boolean = true, val storeName: String? = null)
 
     // ── запросы ──
     fun timesheet(fromIso: String, toIso: String): Res<List<TsDay>> =
@@ -117,11 +121,17 @@ object ShiftApi {
             val names = (0 until actual.length()).mapNotNull { j ->
                 actual.optJSONObject(j)?.optStr("employeeName")?.takeIf { it.isNotBlank() }
             }.distinct()
-            val actualMinutes = (0 until actual.length()).sumOf { j -> actual.optJSONObject(j)?.optInt("minutes") ?: 0 }
+            val actualMinutes = if (d.has("actualMinutes")) d.optInt("actualMinutes", 0) else (0 until actual.length()).sumOf { j -> actual.optJSONObject(j)?.optInt("minutes") ?: 0 }
+            val manualFact = (0 until actual.length()).any { j ->
+                val sk = actual.optJSONObject(j)?.optStr("sourceKind")
+                sk == "manual" || sk == "manual_fact" || sk == "hours"
+            }
             val warnings = d.optJSONArray("warnings")?.let { wa -> (0 until wa.length()).mapNotNull { wa.optString(it).takeIf { v -> v.isNotBlank() } } } ?: emptyList()
             TsDay(
                 date, d.optString("status", "work"), d.optStr("from"), d.optStr("to"), d.optStr("note"),
                 actualNames = names, actualMinutes = actualMinutes, match = d.optStr("match"), warnings = warnings,
+                planEmployeeName = d.optStr("planEmployeeName"), approvalStatus = d.optStr("approvalStatus"),
+                replacementPending = d.optBoolean("replacementPending", false), manualFact = manualFact,
             )
         }
     }
@@ -132,6 +142,7 @@ object ShiftApi {
         employeeName = o.optStr("employeeName"),
         published = if (o.has("published")) o.optBoolean("published", true) else true,
         readOnly = if (o.has("readOnly")) o.optBoolean("readOnly", true) else true,
+        storeName = o.optStr("storeName"),
     )
 
     fun parseBreakState(o: JSONObject): BreakState {
