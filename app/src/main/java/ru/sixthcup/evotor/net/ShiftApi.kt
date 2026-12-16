@@ -34,6 +34,9 @@ object ShiftApi {
         val approvalStatus: String? = null,
         val replacementPending: Boolean = false,
         val manualFact: Boolean = false,
+        val plannedMinutes: Int = 0,
+        val cashMinutes: Int = 0,
+        val factSource: String? = null,
     ) {
         /** Номер дня месяца из `yyyy-MM-dd`. */
         val day: Int get() = date.takeLast(2).toIntOrNull() ?: 0
@@ -132,6 +135,7 @@ object ShiftApi {
                 actualNames = names, actualMinutes = actualMinutes, match = d.optStr("match"), warnings = warnings,
                 planEmployeeName = d.optStr("planEmployeeName"), approvalStatus = d.optStr("approvalStatus"),
                 replacementPending = d.optBoolean("replacementPending", false), manualFact = manualFact,
+            plannedMinutes = d.optInt("plannedMinutes", 0), cashMinutes = d.optInt("cashMinutes", 0), factSource = d.optStr("factSource"),
             )
         }
     }

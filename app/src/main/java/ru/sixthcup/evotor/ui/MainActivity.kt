@@ -5659,10 +5659,18 @@ class MainActivity : AppCompatActivity() {
             "sick" -> "Больничный"
             else -> "План" + (if (!d?.planEmployeeName.isNullOrBlank()) ": ${d!!.planEmployeeName}" else "") + (if (d?.from != null && d?.to != null) " ${d?.from}–${d?.to}" else "") + (if (d?.from != null && d?.to != null) " · ${planHours(d?.from, d?.to)}" else "")
         }
+        val factLabel = when (d?.factSource) {
+            "plan" -> "В табеле (по плану)"
+            "plan_override" -> "В табеле (изменено)"
+            else -> "Факт" + (if (d?.manualFact == true) " (ручной)" else "")
+        }
         val fact = if (d?.actualNames?.isNotEmpty() == true) {
-            "\nФакт" + (if (d?.manualFact == true) " (ручной)" else "") + ": " + d!!.actualNames.joinToString(", ") + " · " + hoursLabel(d.actualMinutes)
+            "\n$factLabel: " + d!!.actualNames.joinToString(", ") + " · " + hoursLabel(d.actualMinutes)
         } else if ((d?.actualMinutes ?: 0) > 0) {
-            "\nФакт" + (if (d?.manualFact == true) " (ручной)" else "") + ": " + hoursLabel(d!!.actualMinutes)
+            "\n$factLabel: " + hoursLabel(d!!.actualMinutes)
+        } else ""
+        val cashRef = if ((d?.cashMinutes ?: 0) > 0 && d?.factSource == "plan" && d.cashMinutes != d.actualMinutes) {
+            "\nКасса (справочно): " + hoursLabel(d.cashMinutes)
         } else ""
         val approval = when {
             d?.approvalStatus == "pending" || d?.replacementPending == true -> "\nЗамена требует утверждения"
@@ -5679,7 +5687,7 @@ class MainActivity : AppCompatActivity() {
             else -> ""
         }
         val warnings = if (d?.warnings?.isNotEmpty() == true) "\n" + d.warnings.joinToString("; ") else ""
-        return plan + fact + approval + match + warnings + (d?.note?.let { "\n$it" } ?: "")
+        return plan + fact + cashRef + approval + match + warnings + (d?.note?.let { "\n$it" } ?: "")
     }
 
     private fun closeButtonBack(label: String, onClick: () -> Unit): View = LinearLayout(this).apply {
