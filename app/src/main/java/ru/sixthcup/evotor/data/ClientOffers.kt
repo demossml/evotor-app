@@ -18,7 +18,7 @@ data class ClientOffers(
         fun of(card: CardInfo, nowSec: Long): ClientOffers {
             val reserved = DiscountCalc.reserved(card, nowSec)
             val secure = CardSession.hasSecureProof(card)
-            val voucherRedeemable = card.canRedeem && reserved && secure && CardSession.effectiveKind(card) == "token"
+            val voucherRedeemable = card.canRedeem && reserved && secure
             return ClientOffers(
                 gift = card.canRedeem && card.freeAvailable > 0 && reserved && secure,
                 cashback = CardSession.cashbackRedeemable(card, reserved) && card.cashbackKopecks > 0,

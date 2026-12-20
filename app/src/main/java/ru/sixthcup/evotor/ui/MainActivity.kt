@@ -1453,7 +1453,7 @@ class MainActivity : AppCompatActivity() {
                 val combo = combos.firstOrNull { it.id == prod.uuid }
                 when {
                     combo != null -> showComboSheet(combo)
-                    variantModel.hasChoice(prod) -> showItemSheet(prod)
+                    variantModel.hasChoice(prod) -> openProduct(prod)
                     // «+» на плитке — такой же путь в чек: без подтверждения сервера
                     // («схем нет») продавать нельзя, иначе обязательное молоко обходится.
                     silentAddByUuid[prod.uuid] != true -> openProduct(prod)
@@ -1733,6 +1733,7 @@ class MainActivity : AppCompatActivity() {
         if (configLoadingUuid == p.uuid) return // двойной тап по той же карточке
         // Новое открытие отменяет ответы предыдущей карточки — даже когда сеть не нужна (FRESH кэш).
         val gen = ++configGen
+        pendingConfig = null
         configFetch = ConfigDiagnostics.Fetch.none
         configLoadingUuid = null
         productsLoadingSheet = false
@@ -2363,6 +2364,20 @@ class MainActivity : AppCompatActivity() {
         // Конфигурация с сервера — тоже источник опций: без неё в этом условии лист оставался
         // с одними объёмами (прод: milk + 17 additions, а блоков нет).
         val cfgForSheet = pendingConfigFor(start)
+        val serverPid = serverProductIdOf(start)
+        // Прямой лист (без openProduct) не должен показывать ложное «нет productId»:
+        // фиксируем, что запрос конфигурации не запускался, но pid товара известен.
+        if (configFetch.productId == null && serverPid != null) {
+            configFetch = ConfigDiagnostics.Fetch(
+                productId = serverPid,
+                storeUuid = lastEnrich?.storeUuid ?: StoreUuidResolver.peek(this),
+                requested = false,
+                httpStatus = 0,
+                unsupported = false,
+                error = null,
+                fromCache = false,
+            )
+        }
         val needOpts = SheetOptionsPolicy.needed(
             configPresent = cfgForSheet != null,
             supportsMods = start.supportsMods,
@@ -2374,7 +2389,7 @@ class MainActivity : AppCompatActivity() {
         // Блокируем только то, что сервер реально подтвердил (обязательное молоко, объём и т.п.).
         var configBlocked = ProductConfigGuard.blockers(
             pendingConfigFor(start), volumeRefOf(start),
-            serverProductIdOf(start) != null && !configFetch.unsupported,
+            serverPid != null && !configFetch.unsupported,
         )
         // Кэша нет, ответ ещё в пути: короткое ожидание, а не блокировка по неизвестной схеме.
         if (productsLoadingSheet && cfgForSheet == null) {
@@ -2382,7 +2397,7 @@ class MainActivity : AppCompatActivity() {
         }
         // Схему не получили (сеть/404/нет productId): продаём по каталогу, но причину показываем.
         val unknownConfigNote = if (!productsLoadingSheet && cfgForSheet == null) {
-            serverProductIdOf(start)?.let { pid ->
+            serverPid?.let { pid ->
                 Log.i(
                     TAG,
                     "config_unknown product=$pid status=${configFetch.httpStatus} " +
@@ -2739,6 +2754,8 @@ class MainActivity : AppCompatActivity() {
             if (sheetGen == configGen) {
                 pendingConfig = null
                 configFetch = ConfigDiagnostics.Fetch.none
+                configLoadingUuid = null
+                productsLoadingSheet = false
             }
             debugPanel = null
             sheetApplyConfig = null
@@ -4691,7 +4708,7 @@ class MainActivity : AppCompatActivity() {
         if (!offers.any) {
             box.addView(
                 noteRow(
-                    if (CardSession.effectiveKind(card) != "token") "Списание подарка и купона — только по QR гостя."
+                    if (CardSession.effectiveKind(card) != "token") "Списание подарка и купона — только при идентификации по телефону."
                     else "Сейчас у карты нет доступных льгот. Прогресс и кэшбэк сохраняются.",
                 ),
                 LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(12) },

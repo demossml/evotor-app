@@ -151,8 +151,8 @@ object LoyaltyPreview {
         if (card == null || card.code.isEmpty() || card.errorCode != null) return false
         if (!card.canRedeem) return false
         if (card.freeStatus == "OFFLINE" || card.freeStatus == "ERROR") return false
-        // Ручной числовой код не даёт списания: резерва нет, backend льготы не применит.
-        if (CardSession.effectiveKind(card) != "token") return false
+        // Ручной числовой код не даёт безопасного proof; телефон и QR — дают.
+        if (!CardSession.hasSecureProof(card)) return false
         if (!DiscountCalc.reserved(card, nowSec)) return false
         return card.freeAvailable > 0 || card.vouchers.isNotEmpty()
     }

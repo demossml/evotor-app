@@ -20,6 +20,7 @@ class CardSessionExtrasTest {
         cardCode: String = "1234567890",
         reservationId: String? = "res-1",
         seq: Int? = null,
+        identifiedBy: String = "QR",
     ) = CardInfo(
         code = code,
         cardCode = cardCode,
@@ -31,6 +32,7 @@ class CardSessionExtrasTest {
         reservationExpiresAt = 0L,
         freeStatus = "RESERVED",
         canRedeem = true,
+        identifiedBy = identifiedBy,
         seq = seq,
     )
 
@@ -248,11 +250,22 @@ class CardSessionExtrasTest {
 
     @Test
     fun `voucher id is never sent with a manual numeric code`() {
-        val sc = CardSession.sc(card(code = "000 12", cardCode = "12"), freeApplied = false, cashbackKopecks = 0, voucherId = 12)
+        val sc = CardSession.sc(card(code = "000 12", cardCode = "12", identifiedBy = "CODE"), freeApplied = false, cashbackKopecks = 0, voucherId = 12)
         assertEquals("code", sc.getString("kind"))
         assertFalse(sc.has("voucherId"))
         assertEquals(0, sc.getInt("free"))
         assertEquals(0L, sc.getLong("cb"))
+    }
+
+    @Test
+    fun `PHONE with reservation writes voucher id into sc`() {
+        val sc = CardSession.sc(
+            card(code = "0012", cardCode = "0012", reservationId = "R-phone", identifiedBy = "PHONE"),
+            freeApplied = false, cashbackKopecks = 0, voucherId = 12,
+        )
+        assertEquals(12, sc.getInt("voucherId"))
+        assertEquals("R-phone", sc.getString("op"))
+        assertEquals("0012", sc.getString("c"))
     }
 
     @Test

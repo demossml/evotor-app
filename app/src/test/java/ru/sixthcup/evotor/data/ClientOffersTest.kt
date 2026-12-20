@@ -90,9 +90,19 @@ class ClientOffersTest {
     @Test
     fun `manual code hides vouchers even with a reservation`() {
         val offers = ClientOffers.of(
-            card(code = "0012", vouchers = listOf(voucher15), canRedeem = true), now,
+            card(code = "0012", vouchers = listOf(voucher15), canRedeem = true, identifiedBy = "CODE"), now,
         )
         assertTrue(offers.vouchers.isEmpty())
+    }
+
+    @Test
+    fun `PHONE with reservation and vouchers shows vouchers`() {
+        val offers = ClientOffers.of(
+            card(code = "0012", vouchers = listOf(voucher15), canRedeem = true,
+                reservationId = "R-phone", identifiedBy = "PHONE"),
+            now,
+        )
+        assertEquals(1, offers.vouchers.size)
     }
 
     @Test

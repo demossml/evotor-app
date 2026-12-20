@@ -209,8 +209,9 @@ object CardSession {
             val secure = hasSecureProof(card)
             val freeRedeem = reserved && card.canRedeem && secure
             val cashbackRedeem = cashbackRedeemable(card, reserved)
-            // Ваучер гасит backend только по QR-токену с резервом; по числовому коду ключа быть не должно.
-            val voucherOk = freeRedeem && effectiveKind(card) == "token"
+            // Ваучер гасит backend только с валидным proof и резервом: QR или телефон.
+            // Ручной числовой код сюда не проходит — hasSecureProof для него false.
+            val voucherOk = freeRedeem
             o.put("c", c).put("kind", effectiveKind(card))
             if (reserved) o.put("op", card.reservationId)
             if (voucherOk && voucherId != null && voucherId > 0) o.put("voucherId", voucherId)
