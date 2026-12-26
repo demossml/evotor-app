@@ -53,7 +53,10 @@
                 <action android:name="evo.v2.receipt.sell.printExtra.REQUIRED" />
             </intent-filter>
         </service>
-        <receiver android:name=".scanner.ScannerReceiver" android:exported="true">
+        <receiver
+            android:name=".scanner.ScannerReceiver"
+            android:exported="true"
+            android:permission="ru.evotor.devices.SCANNER_SENDER">
             <intent-filter>
                 <action android:name="ru.evotor.devices.ScannedCode" />
             </intent-filter>
