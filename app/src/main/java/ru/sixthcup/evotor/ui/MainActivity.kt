@@ -58,6 +58,8 @@ import ru.sixthcup.evotor.data.LoyaltyPreview
 import ru.sixthcup.evotor.data.ResolveVoucher
 import ru.sixthcup.evotor.data.VoucherCalc
 import ru.sixthcup.evotor.data.CardRefresh
+import ru.sixthcup.evotor.data.RefreshOutcome
+import ru.sixthcup.evotor.data.RefreshResult
 import ru.sixthcup.evotor.data.QueueNumber
 import ru.sixthcup.evotor.data.QueueNumberStore
 import ru.sixthcup.evotor.data.SaleConfirmStore
@@ -184,6 +186,12 @@ class MainActivity : AppCompatActivity() {
     private var noticeKind: Kind = Kind.ERROR
     private var lastCardCode: String? = null   // только в памяти процесса, на диск не пишется
     private var lastCardLabel: String? = null
+    /** Credential последней телефонной идентификации — для продления резерва перед чеком. */
+    private var phoneBindSuffix: String? = null
+    private var phoneBindUserId: Int? = null
+    private var phoneBindFull: String? = null
+    private var reservationRefreshing = false
+    private var pendingCashbackSheet = false
 
     private var chipsScroll: HorizontalScrollView? = null
     private var chipsRow: LinearLayout? = null
@@ -868,6 +876,8 @@ class MainActivity : AppCompatActivity() {
             // Новый гость не наследует выбор льготы предыдущего.
             CheckoutChoice.clearCard(this)
             benefitGuard.onCardCleared()
+            pendingCashbackSheet = false
+            reservationRefreshing = false
             cardEpoch++
             CardSession.set(this, info)
             lastCardCode = cardCode
@@ -967,6 +977,9 @@ class MainActivity : AppCompatActivity() {
 
         /** Номер не найден: регистрация только по явному действию и с согласием. */
         fun renderCreate(digits: String) {
+            phoneBindFull = digits
+            phoneBindSuffix = null
+            phoneBindUserId = null
             result.removeAllViews()
             result.addView(banner("Номер не найден. Проверьте согласие и создайте карту.", Kind.INFO, 11f))
             result.addView(btn("Создать карту", "primary") {
@@ -1004,6 +1017,9 @@ class MainActivity : AppCompatActivity() {
         /** Выбор клиента: сервер ещё раз проверяет суффикс и делает телефонный resolve. */
         fun selectAndBind(suffix: String, match: CustomersApi.SuffixMatch) {
             if (busy) return
+            phoneBindSuffix = suffix
+            phoneBindUserId = match.userId
+            phoneBindFull = null
             busy = true
             result.removeAllViews()
             result.addView(banner("Проверяем карту…", Kind.INFO, 11f))
@@ -1118,6 +1134,9 @@ class MainActivity : AppCompatActivity() {
                 return
             }
             busy = true
+            phoneBindFull = digits
+            phoneBindSuffix = null
+            phoneBindUserId = null
             result.removeAllViews()
             result.addView(banner("Ищем карту…", Kind.INFO, 11f))
             thread(name = "phone-card-lookup") {
@@ -1377,6 +1396,10 @@ class MainActivity : AppCompatActivity() {
                         CheckoutChoice.clearCard(this)
                         benefitGuard.onCardCleared()
                     }
+                    phoneBindSuffix = null
+                    phoneBindUserId = null
+                    phoneBindFull = null
+                    pendingCashbackSheet = false
                     cardEpoch++
                     CardSession.set(this, info)
                     Log.i(TAG, "card_resolved kind=${CardSession.kindOf(code)} free=${info.freeAvailable} cb=${info.cashbackKopecks} reserved=${info.reservationId != null}")
@@ -3273,6 +3296,11 @@ class MainActivity : AppCompatActivity() {
         CheckoutChoice.clearCard(this)
         lastCardCode = null
         lastCardLabel = null
+        phoneBindSuffix = null
+        phoneBindUserId = null
+        phoneBindFull = null
+        pendingCashbackSheet = false
+        reservationRefreshing = false
         benefitGuard.onCardCleared()
     }
 
@@ -3302,6 +3330,12 @@ class MainActivity : AppCompatActivity() {
         updateBar()
         // Скидку комбо читает DiscountIntegrationService при открытии чека.
         CheckoutChoice.saveCombo(this, comboDiscountRub())
+        val card = CardSession.get(this)?.takeIf { it.code.isNotEmpty() }
+        if (pendingCashbackSheet && !Cart.isEmpty() && card != null) {
+            pendingCashbackSheet = false
+            handler.post { openCashbackChoice(card) }
+        }
+        maybeRenewVoucherReservation()
     }
 
     private fun updateBar() {
@@ -3595,7 +3629,7 @@ class MainActivity : AppCompatActivity() {
             box.setOnClickListener {
                 notice = null
                 val bound = CardSession.get(this)?.takeIf { it.code.isNotEmpty() }
-                if (bound != null) openClientScreen(bound, force = true) else { screen = Screen.CARD; safeRender() }
+                if (bound != null) openBenefitsChooser(bound) else { screen = Screen.CARD; safeRender() }
             }
         }
         return box
@@ -4633,96 +4667,116 @@ class MainActivity : AppCompatActivity() {
      */
     private fun openAfterIdentify(card: CardInfo, autoClient: Boolean, preferBonus: Boolean = false) {
         val offers = ClientOffers.of(card, nowSec())
-        if (offers.vouchers.isNotEmpty()) {
-            if (!benefitGuard.ask(card.code, hasOffer = true)) return
-            openVoucherPrompt(card, offers)
+        if (!offers.any) {
+            if (autoClient) openClientScreen(card)
             return
         }
-        if (autoClient) {
-            openClientScreen(card)
-        } else if (preferBonus) {
-            openDeclinedBenefits(card, offers)
+        if (!benefitGuard.ask(card.code, hasOffer = true)) return
+        if (preferBonus && offers.vouchers.isEmpty() && offers.cashback) {
+            openCashbackChoice(card)
+        } else {
+            openBenefitsChooser(card, offers)
         }
     }
 
-    /** После «Нет» на сертификате: сразу даём применить бонусы/кэшбэк, если они доступны. */
-    private fun openDeclinedBenefits(card: CardInfo, offers: ClientOffers) {
-        if (Cart.isEmpty()) {
-            notice = "Сертификат не применён. Бонусы можно выбрать после добавления позиций."
-            noticeKind = Kind.INFO
-            safeRender()
-            return
-        }
-        when {
-            offers.cashback && !offers.gift -> openBonusSpendSheet(card)
-            offers.gift || offers.cashback -> openClientScreen(card, force = true)
-        }
-    }
-
-    /** Компактное окно «Применить сертификат?» с явными «Да» и «Нет». */
-    private fun openVoucherPrompt(card: CardInfo, offers: ClientOffers) {
-        val vouchers = offers.vouchers
-        if (vouchers.isEmpty()) return
+    /**
+     * Единое окно выбора льготы: сертификат, баллы, подарок или без льготы.
+     * Выбор взаимоисключающий; после нажатия на вариант цена сразу пересчитывается.
+     */
+    private fun openBenefitsChooser(card: CardInfo, initialOffers: ClientOffers? = null) {
+        val offers = initialOffers ?: ClientOffers.of(card, nowSec())
+        dismissSheets()
         val dialog = BottomSheetDialog(this)
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(WHITE)
         }
-        sheetHead(root, "Применить сертификат?", clientScreenSubtitle(card)) { dialog.dismiss() }
+        sheetHead(root, "Льгота на чек", clientScreenSubtitle(card)) { dialog.dismiss() }
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), 0, dp(16), dp(14))
         }
         sheetScroll(root, box)
 
-        var selectedId = vouchers.first().id
+        val progress = CardProgress.of(card)
+        box.addView(clientCardRow(card, progress), LinearLayout.LayoutParams(MATCH, WRAP))
+        val persisted = currentChoice()
+        val eligible = Cart.giftEligibleLines().map { it.priceRub }
+        val cheapest = DiscountCalc.cheapestEligible(eligible) ?: BigDecimal.ZERO
+        val cheapestName = Cart.giftEligibleLines().minByOrNull { it.priceRub }?.name
         val cells = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        fun paint() {
-            cells.removeAllViews()
-            vouchers.forEachIndexed { index, v ->
-                val sub = buildString {
-                    append("−").append(VoucherCalc.amountLabel(v))
-                    if (v.redemptionMode == "multi") append(" · многоразовый")
-                    VoucherCalc.expiryLabel(v.expiresDay)?.let { append(" · до ").append(it) }
-                }
-                val cell = choiceCell("Сертификат «${v.title}»", sub, selectedId == v.id) {
-                    selectedId = v.id
-                    paint()
-                }
-                cells.addView(cell, LinearLayout.LayoutParams(MATCH, WRAP).apply {
-                    if (index > 0) topMargin = dp(6)
-                })
-            }
+        fun add(row: View) {
+            cells.addView(row, LinearLayout.LayoutParams(MATCH, WRAP).apply {
+                if (cells.childCount > 0) topMargin = dp(6)
+            })
         }
-        paint()
+        val noneSelected = !persisted.free && !persisted.cashback && persisted.voucherId == null
+        add(
+            choiceCell("Без льготы", "Обычная продажа", noneSelected) {
+                dialog.dismiss()
+                saveChoice(false, false, 0L, null)
+                notice = null
+                safeRender()
+            },
+        )
+        if (offers.gift) {
+            add(
+                choiceCell(
+                    "Бесплатный напиток",
+                    if (cheapest.signum() > 0) "«${cheapestName ?: ""}» −${rub(cheapest)}" else "6-й напиток в подарок",
+                    persisted.free,
+                ) {
+                    dialog.dismiss()
+                    saveChoice(true, false, 0L, null)
+                    notice = null
+                    safeRender()
+                },
+            )
+        }
+        offers.vouchers.forEach { v ->
+            val sub = buildString {
+                append("−").append(VoucherCalc.amountLabel(v))
+                if (v.redemptionMode == "multi") append(" · многоразовый")
+                VoucherCalc.expiryLabel(v.expiresDay)?.let { append(" · до ").append(it) }
+            }
+            add(
+                choiceCell("Сертификат «${v.title}»", sub, persisted.voucherId == v.id) {
+                    dialog.dismiss()
+                    applyVoucherChoice(card, v)
+                },
+            )
+        }
+        if (offers.cashback) {
+            add(
+                choiceCell(
+                    "Списать баллы",
+                    "до ${(if (card.balanceKopecks > 0) card.balanceKopecks else card.cashbackKopecks) / 100} ₽ · сумму можно изменить",
+                    persisted.cashback,
+                ) {
+                    dialog.dismiss()
+                    openCashbackChoice(card)
+                },
+            )
+        }
         box.addView(cells)
         box.addView(
-            noteRow("Сертификат — одна льгота на чек. После применения кэшбэк не списывается."),
+            noteRow("Можно выбрать одну льготу: сертификат или баллы. Они не суммируются."),
             LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(12) },
         )
-
-        val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        actions.addView(btn("Нет", "ghost") {
-            dialog.dismiss()
-            handler.post { openDeclinedBenefits(card, offers) }
-        }, LinearLayout.LayoutParams(0, dp(50), 1f))
-        actions.addView(btn("Да, применить", "primary") {
-            val voucherId = selectedId
-            val fresh = ClientOffers.of(card, nowSec()).vouchers.firstOrNull { it.id == voucherId }
-            if (fresh == null) {
-                notice = "Резерв истёк — повторите поиск клиента"
-                noticeKind = Kind.WARN
-                dialog.dismiss()
-                safeRender()
-                return@btn
-            }
-            dialog.dismiss()
-            saveChoice(false, false, 0L, fresh.id)
-            notice = "Сертификат «${fresh.title}» применён"
-            noticeKind = Kind.INFO
-            safeRender()
-        }, LinearLayout.LayoutParams(0, dp(50), 1.5f).apply { leftMargin = dp(8) })
-        box.addView(actions, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(14) })
+        if (!offers.any && persisted.voucherId == null && !persisted.cashback && !persisted.free) {
+            box.addView(
+                noteRow("Сейчас у карты нет доступных льгот. Прогресс и кэшбэк сохраняются."),
+                LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(8) },
+            )
+        }
+        val foot = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(10), dp(14), dp(11))
+            background = topBorder(WHITE)
+        }
+        foot.addView(btn("К заказу", "primary") { dialog.dismiss() },
+            LinearLayout.LayoutParams(MATCH, dp(50)))
+        root.addView(foot, LinearLayout.LayoutParams(MATCH, WRAP))
 
         Fonts.apply(root)
         dialog.setContentView(root)
@@ -4738,6 +4792,162 @@ class MainActivity : AppCompatActivity() {
         dialog.show()
         dialog.behavior.state = BottomSheetBehavior.STATE_EXPANDED
         dialog.behavior.skipCollapsed = true
+    }
+
+    /** Применить выбранный сертификат; если резерв истёк — сначала продлить его. */
+    private fun applyVoucherChoice(card: CardInfo, voucher: ResolveVoucher) {
+        fun applyTo(freshCard: CardInfo?) {
+            val fresh = freshCard?.let { ClientOffers.of(it, nowSec()).vouchers.firstOrNull { v -> v.id == voucher.id } }
+            if (fresh == null) {
+                notice = "Сертификат больше недоступен — повторите поиск клиента"
+                noticeKind = Kind.WARN
+            } else {
+                saveChoice(false, false, 0L, fresh.id)
+                notice = "Сертификат «${fresh.title}» применён"
+                noticeKind = Kind.INFO
+            }
+            safeRender()
+        }
+        if (DiscountCalc.reserved(card, nowSec()) && card.reservationId != null) {
+            applyTo(card)
+            return
+        }
+        notice = "Обновляем резерв…"
+        noticeKind = Kind.INFO
+        safeRender()
+        ensureReservation(card) { fresh, ok ->
+            if (ok && fresh != null) {
+                applyTo(fresh)
+            } else {
+                notice = "Резерв истёк — повторите поиск клиента"
+                noticeKind = Kind.WARN
+                safeRender()
+            }
+        }
+    }
+
+    /** Повторная идентификация тем же способом: 4 цифры, телефон или QR-токен. */
+    private fun fetchFreshCard(
+        card: CardInfo,
+        suffix: String? = phoneBindSuffix,
+        userId: Int? = phoneBindUserId,
+        full: String? = phoneBindFull,
+    ): CardInfo? {
+        if (suffix != null && userId != null) {
+            val picked = CustomersApi.selectSuffix(suffix, userId)
+            val selected = picked.selected ?: return null
+            val p = selected.profile
+            val l = selected.loyalty
+            val cardCode = p.cardCode?.trim().orEmpty()
+            if (cardCode.isEmpty()) return null
+            return l.copy(
+                code = cardCode,
+                cardCode = cardCode,
+                cashbackKopecks = p.balanceKopecks,
+                balanceKopecks = p.balanceKopecks,
+                effectiveEarnPercent = p.effectiveEarnPercent,
+                phoneMasked = p.phoneMasked ?: card.phoneMasked,
+                identifiedBy = "PHONE",
+                kind = l.kind ?: "code",
+            )
+        }
+        if (full != null) {
+            val r = LoyaltyApi.resolveByPhone(full)
+            return if (r.code.isNotEmpty()) r.copy(
+                phoneMasked = r.phoneMasked ?: card.phoneMasked,
+                identifiedBy = "PHONE",
+            ) else null
+        }
+        if (CardSession.effectiveKind(card) == "token" && card.code.isNotBlank()) {
+            val r = LoyaltyApi.resolve(card.code)
+            return if (r.code.isNotEmpty()) r else null
+        }
+        return null
+    }
+
+    private fun ensureReservation(card: CardInfo, onReady: (CardInfo?, Boolean) -> Unit) {
+        if (reservationRefreshing) return
+        reservationRefreshing = true
+        val epoch = cardEpoch
+        val suffix = phoneBindSuffix
+        val userId = phoneBindUserId
+        val full = phoneBindFull
+        thread(name = "reserve-refresh") {
+            val fresh = try {
+                fetchFreshCard(card, suffix, userId, full)
+            } catch (t: Throwable) {
+                Log.w(TAG, "reserve_refresh_failed", t)
+                null
+            }
+            runOnUiThread {
+                reservationRefreshing = false
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                if (epoch != cardEpoch) return@runOnUiThread
+                if (fresh != null) {
+                    CardSession.set(this, fresh)
+                    onReady(fresh, true)
+                } else {
+                    onReady(null, false)
+                }
+            }
+        }
+    }
+
+    /** Выбор суммы баллов: для QR/телефона с истёкшим резервом сначала продлеваем карту. */
+    private fun openCashbackChoice(card: CardInfo) {
+        if (Cart.isEmpty()) {
+            pendingCashbackSheet = true
+            notice = "Добавьте позиции — откроем выбор суммы баллов."
+            noticeKind = Kind.INFO
+            safeRender()
+            return
+        }
+        val needsReserve = !CardSession.isPhoneCard(card)
+        if (needsReserve && !(DiscountCalc.reserved(card, nowSec()) && card.reservationId != null)) {
+            notice = "Обновляем резерв…"
+            noticeKind = Kind.INFO
+            safeRender()
+            ensureReservation(card) { fresh, ok ->
+                if (ok && fresh != null) {
+                    openBonusSpendSheet(fresh)
+                } else {
+                    notice = "Резерв истёк — повторите поиск клиента"
+                    noticeKind = Kind.WARN
+                    safeRender()
+                }
+            }
+            return
+        }
+        openBonusSpendSheet(card)
+    }
+
+    /** Если выбран сертификат, а резерв истёк по время сборки заказа — продлить автоматически. */
+    private fun maybeRenewVoucherReservation() {
+        val card = CardSession.get(this)?.takeIf { it.code.isNotEmpty() } ?: return
+        val choice = currentChoice()
+        if (choice.voucherId == null) return
+        if (DiscountCalc.reserved(card, nowSec()) && card.reservationId != null) return
+        if (reservationRefreshing) return
+        notice = "Резерв истёк — обновляем карту…"
+        noticeKind = Kind.INFO
+        ensureReservation(card) { fresh, ok ->
+            if (!ok || fresh == null) {
+                saveChoice(false, false, 0L, null)
+                notice = "Резерв истёк — выберите льготу заново"
+                noticeKind = Kind.WARN
+            } else {
+                val still = ClientOffers.of(fresh, nowSec()).vouchers.any { it.id == choice.voucherId }
+                if (!still) {
+                    saveChoice(false, false, 0L, null)
+                    notice = "Сертификат больше недоступен — выберите льготу заново"
+                    noticeKind = Kind.WARN
+                } else {
+                    notice = "Резерв продлён"
+                    noticeKind = Kind.INFO
+                }
+            }
+            safeRender()
+        }
     }
 
     /**
@@ -5071,6 +5281,34 @@ class MainActivity : AppCompatActivity() {
             safeRender()
             return
         }
+        val choice = currentChoice()
+        val needsReserve = card != null && (
+            choice.voucherId != null ||
+                (choice.cashback && !CardSession.isPhoneCard(card))
+            )
+        if (card != null && needsReserve && !(DiscountCalc.reserved(card, nowSec()) && card.reservationId != null)) {
+            notice = "Обновляем резерв…"
+            noticeKind = Kind.INFO
+            safeRender()
+            ensureReservation(card) { fresh, ok ->
+                if (!ok || fresh == null) {
+                    if (choice.voucherId != null) saveChoice(false, false, 0L, null)
+                    notice = "Резерв истёк — повторите поиск клиента"
+                    noticeKind = Kind.WARN
+                    safeRender()
+                } else if (choice.voucherId != null &&
+                    ClientOffers.of(fresh, nowSec()).vouchers.none { it.id == choice.voucherId }
+                ) {
+                    saveChoice(false, false, 0L, null)
+                    notice = "Сертификат больше недоступен — выберите льготу заново"
+                    noticeKind = Kind.WARN
+                    safeRender()
+                } else {
+                    sendChosen()
+                }
+            }
+            return
+        }
         // Перед оплатой окно клиента НЕ открывается: выбор льготы сделан после привязки карты
         // (или явной кнопкой «Изменить льготу»). Здесь только отправка позиций в чек.
         sendChosen()
@@ -5088,7 +5326,7 @@ class MainActivity : AppCompatActivity() {
 
     /** Явное действие кассира: открыть окно клиента (подарок / ваучер / кэшбэк). */
     private fun openLoyaltyForEdit(card: CardInfo) {
-        openClientScreen(card, force = true)
+        openBenefitsChooser(card)
     }
 
 
@@ -5488,17 +5726,33 @@ class MainActivity : AppCompatActivity() {
      * Перезапросить карту в фоне. После продажи backend видит новые чашки только после poll,
      * поэтому обновление идёт и сразу, и по таймеру (C04).
      */
-    private fun refreshCardAsync(notifyOnChange: Boolean = false) {        val current = CardSession.get(this)?.takeIf { it.code.isNotEmpty() } ?: return
+    private fun refreshCardAsync(notifyOnChange: Boolean = false) {
+        val current = CardSession.get(this)?.takeIf { it.code.isNotEmpty() } ?: return
         if (cardRefreshing) return
         val epoch = cardEpoch
         cardRefreshing = true
+        val phone = CardSession.isPhoneCard(current)
+        val suffix = phoneBindSuffix
+        val userId = phoneBindUserId
+        val full = phoneBindFull
         thread(name = "card-refresh") {
             val result = try {
-                CardSession.refreshFromServer(
-                    this,
-                    { LoyaltyApi.resolve(it) },
-                    shouldApply = { cardEpoch == epoch },
-                )
+                if (phone) {
+                    // Телефонную карту обновляем только телефонным resolve: числовой cardCode
+                    // не создаёт резерв и стёр бы активные сертификаты/резерв.
+                    val fresh = fetchFreshCard(current, suffix, userId, full)
+                    if (fresh != null) {
+                        RefreshResult(RefreshOutcome.UPDATED, fresh)
+                    } else {
+                        RefreshResult(RefreshOutcome.KEPT_STALE, current)
+                    }
+                } else {
+                    CardSession.refreshFromServer(
+                        this,
+                        { LoyaltyApi.resolve(it) },
+                        shouldApply = { cardEpoch == epoch },
+                    )
+                }
             } catch (t: Throwable) {
                 Log.w(TAG, "card_refresh_failed", t)
                 null
@@ -5517,6 +5771,8 @@ class MainActivity : AppCompatActivity() {
                     }
                     result.updated && result.info != null -> {
                         val fresh = result.info
+                        // Телефонный refresh не пишет сессию в фоне: применяем только после проверки epoch.
+                        if (phone) CardSession.set(this, fresh)
                         if (notifyOnChange && CardRefresh.isNotable(current, fresh)) {
                             val p = CardProgress.of(fresh)
                             notice = if (p.giftAvailable) "Карта обновлена: подарок доступен"

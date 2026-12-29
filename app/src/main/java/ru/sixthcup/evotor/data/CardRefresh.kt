@@ -38,6 +38,10 @@ object CardRefresh {
     }
 
     fun apply(current: CardInfo, fetched: CardInfo): RefreshResult = when {
+        // Телефонную сессию нельзя затирать ответом ручного числового кода: он не
+        // создаёт резерв и не отдаёт сертификаты — иначе активная льгота исчезнет.
+        current.identifiedBy == "PHONE" && fetched.identifiedBy == "CODE" && fetched.code.isNotEmpty() ->
+            RefreshResult(RefreshOutcome.UPDATED, current)
         fetched.code.isNotEmpty() -> RefreshResult(
             RefreshOutcome.UPDATED,
             fetched.copy(

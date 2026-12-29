@@ -74,6 +74,23 @@ class LoyaltyBenefitTest {
     }
 
     @Test
+    fun `phone card with expired reservation does not silently apply voucher`() {
+        val expired = card(
+            code = "0012",
+            vouchers = listOf(voucher15),
+            reservationId = "R-phone",
+        ).copy(
+            kind = "code",
+            identifiedBy = "PHONE",
+            reservationExpiresAt = now - ReservationPolicy.GRACE_SEC - 1,
+        )
+        assertFalse(LoyaltyPreview.canOffer(expired, now))
+        val b = LoyaltyPreview.of(expired, choice(voucher = 12), d("400"), emptyList(), now)
+        assertEquals(0, b.voucher.signum())
+        assertEquals(d("400.00"), b.payable)
+    }
+
+    @Test
     fun `voucher and cashback never both apply`() {
         val b = LoyaltyPreview.of(
             card(vouchers = listOf(voucher15)),

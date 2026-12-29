@@ -73,6 +73,29 @@ class CardRefreshTest {
     }
 
     @Test
+    fun `manual code response never wipes phone reservation and vouchers`() {
+        val voucher = ResolveVoucher(12, "Скидка 15%", "percent", 15)
+        val current = card(paidCups = 3, reservationId = "R-phone").copy(
+            identifiedBy = "PHONE",
+            canRedeem = true,
+            vouchers = listOf(voucher),
+            reservationExpiresAt = 9_999_999_999L,
+        )
+        val manualResponse = card(paidCups = 2).copy(
+            identifiedBy = "CODE",
+            canRedeem = false,
+            reservationId = null,
+            vouchers = emptyList(),
+        )
+        val r = CardRefresh.apply(current, manualResponse)
+        assertEquals(RefreshOutcome.UPDATED, r.outcome)
+        assertEquals("R-phone", r.info?.reservationId)
+        assertEquals(1, r.info?.vouchers?.size)
+        assertEquals("PHONE", r.info?.identifiedBy)
+        assertTrue(r.info?.canRedeem == true)
+    }
+
+    @Test
     fun `rejected card drops the session`() {
         val r = CardRefresh.apply(card(), card(code = "", cardCode = "", freeStatus = "ERROR"))
         assertEquals(RefreshOutcome.DROPPED, r.outcome)
