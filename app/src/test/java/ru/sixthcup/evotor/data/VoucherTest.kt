@@ -113,6 +113,13 @@ class VoucherTest {
     }
 
     @Test
+    fun `expiry label formats business day from epoch days`() {
+        assertEquals("01.01.1970", VoucherCalc.expiryLabel(0))
+        assertEquals("02.01.1970", VoucherCalc.expiryLabel(1))
+        assertEquals(null, VoucherCalc.expiryLabel(null))
+    }
+
+    @Test
     fun `vouchers survive the session round trip`() {
         val json = VoucherJson.toJson(listOf(percent, noStack))
         val back = VoucherJson.parse(json)

@@ -261,11 +261,23 @@ class CardSessionExtrasTest {
     fun `PHONE with reservation writes voucher id into sc`() {
         val sc = CardSession.sc(
             card(code = "0012", cardCode = "0012", reservationId = "R-phone", identifiedBy = "PHONE"),
-            freeApplied = false, cashbackKopecks = 0, voucherId = 12,
+            freeApplied = false, cashbackKopecks = 5000, voucherId = 12,
         )
         assertEquals(12, sc.getInt("voucherId"))
         assertEquals("R-phone", sc.getString("op"))
         assertEquals("0012", sc.getString("c"))
+        // Сертификат и кэшбэк не должны уходить в чек одновременно.
+        assertEquals(0L, sc.getLong("cb"))
+    }
+
+    @Test
+    fun `phone manual card code keeps voucher blocked`() {
+        val sc = CardSession.sc(
+            card(code = "0012", cardCode = "0012", reservationId = "R-phone", identifiedBy = "CODE"),
+            freeApplied = false, cashbackKopecks = 5000, voucherId = 12,
+        )
+        assertFalse(sc.has("voucherId"))
+        assertEquals(0L, sc.getLong("cb"))
     }
 
     @Test

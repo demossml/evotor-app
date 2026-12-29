@@ -212,13 +212,16 @@ object CardSession {
             // Ваучер гасит backend только с валидным proof и резервом: QR или телефон.
             // Ручной числовой код сюда не проходит — hasSecureProof для него false.
             val voucherOk = freeRedeem
+            val voucherApplied = voucherOk && voucherId != null && voucherId > 0
             o.put("c", c).put("kind", effectiveKind(card))
             if (reserved) o.put("op", card.reservationId)
-            if (voucherOk && voucherId != null && voucherId > 0) o.put("voucherId", voucherId)
+            if (voucherApplied) o.put("voucherId", voucherId)
             // sc.q — диагностика sequence: пишем только если сервер реально его прислал.
             card.seq?.takeIf { it > 0 }?.let { o.put("q", it) }
             o.put("free", if (freeRedeem && freeApplied) 1 else 0)
-                .put("cb", if (cashbackRedeem) cashbackKopecks.coerceAtLeast(0L) else 0L)
+                // Сертификат и кэшбэк взаимоисключающие: даже если вызывающий передал оба,
+                // в чек уходит только сертификат.
+                .put("cb", if (!voucherApplied && cashbackRedeem) cashbackKopecks.coerceAtLeast(0L) else 0L)
         }
         // ord — канонический ключ связи с queue_numbers; qn — только для логов.
         // Пишем оба лишь когда номер реально получен от backend до открытия чека.

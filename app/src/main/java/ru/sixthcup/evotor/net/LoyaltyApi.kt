@@ -103,6 +103,8 @@ object LoyaltyApi {
         val actualCode = code.trim().ifBlank { cardCode.trim() }
         val kind = o.optString("kind").trim().takeIf { it == "token" || it == "code" }
             ?: if (actualCode.contains('.')) "token" else "code"
+        val serverIdentifiedBy = o.optString("identifiedBy").trim()
+            .takeIf { it == "PHONE" || it == "QR" || it == "CODE" }
         return CardInfo(
         code = actualCode,
         cardCode = o.optString("cardCode"),
@@ -118,7 +120,7 @@ object LoyaltyApi {
         // Старый backend без поля: QR-токен считаем правомочным, код — нет.
         canRedeem = o.optBoolean("canRedeem", kind != "code"),
         kind = kind,
-        identifiedBy = identifiedBy ?: if (kind == "token") "QR" else "CODE",
+        identifiedBy = identifiedBy ?: serverIdentifiedBy ?: if (kind == "token") "QR" else "CODE",
         effectiveEarnPercent = intOf(o, "effectiveEarnPercent", "effective_earn_percent", "earnPercent", "percent"),
         phoneMasked = o.optString("phoneMasked", o.optString("phone_masked")).trim().takeIf { it.isNotEmpty() },
         // Сервер пока не присылает seq; поле читается на будущее и не влияет на чек.

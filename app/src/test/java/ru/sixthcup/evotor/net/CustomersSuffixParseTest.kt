@@ -70,6 +70,30 @@ class CustomersSuffixParseTest {
     }
 
     @Test
+    fun `select response keeps phone vouchers from suffix flow`() {
+        val body = """
+            {"ok":true,
+             "profile":{"userId":7,"cardCode":"123456789","phoneMasked":"+7 ••• ••• 45 67",
+                        "balanceKopecks":5000,"effectiveEarnPercent":5,"earnSource":"global"},
+             "loyalty":{"ok":true,"cardCode":"123456789","kind":"code","identifiedBy":"PHONE",
+                        "paidCups":2,"cupsForFree":5,"freeAvailable":0,"cashback":5000,
+                        "balanceKopecks":5000,"cashbackReserved":5000,
+                        "reservationId":"R-phone","reservationExpiresAt":1730000600,
+                        "freeStatus":"NONE","canRedeem":true,
+                        "vouchers":[{"id":12,"title":"Скидка 15%","kind":"percent","value":15,
+                                     "redemptionMode":"once","stackableWithFreeCup":false,
+                                     "expiresDay":20000,"imageUrl":null}]}}
+        """.trimIndent()
+        val r = CustomersApi.parseSelect(body)
+        assertTrue(r.ok)
+        val selected = r.selected!!
+        assertEquals("PHONE", selected.loyalty.identifiedBy)
+        assertEquals(1, selected.loyalty.vouchers.size)
+        assertEquals(12, selected.loyalty.vouchers.single().id)
+        assertEquals("Скидка 15%", selected.loyalty.vouchers.single().title)
+    }
+
+    @Test
     fun `select without loyalty is an error`() {
         val body = """{"ok":true,"profile":{"userId":7,"cardCode":"123"}}"""
         val r = CustomersApi.parseSelect(body)

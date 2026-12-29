@@ -4,6 +4,10 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.math.BigDecimal
 import java.math.RoundingMode
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
 
 /**
  * Ваучер из ответа `resolve` (backend отдаёт `vouchers[]`).
@@ -88,4 +92,12 @@ object VoucherCalc {
 
     /** Подпись строки ваучера: «Скидка 15% на кофе −15%». */
     fun label(voucher: ResolveVoucher): String = "${voucher.title} −${amountLabel(voucher)}"
+
+    /** Дата окончания действия сертификата для окна кассира (day — дни от epoch, как в PWA). */
+    fun expiryLabel(expiresDay: Int?): String? {
+        val day = expiresDay ?: return null
+        val fmt = SimpleDateFormat("dd.MM.yyyy", Locale("ru"))
+        fmt.timeZone = TimeZone.getTimeZone("UTC")
+        return fmt.format(Date(day.toLong() * 86_400_000L))
+    }
 }

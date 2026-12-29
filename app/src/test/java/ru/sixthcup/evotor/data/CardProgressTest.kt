@@ -34,6 +34,34 @@ class CardProgressTest {
     }
 
     @Test
+    fun `phone identification with reservation can redeem even though kind is code`() {
+        // Проводной контракт APK: телефонный resolve отдаёт kind=code, но identifiedBy=PHONE.
+        val info = parse(
+            """{ "ok": true, "cardCode": "0012", "kind": "code", "identifiedBy": "PHONE",
+                "canRedeem": true, "paidCups": 0, "cupsForFree": 5, "freeAvailable": 1,
+                "cashback": 1500, "freeStatus": "RESERVED", "reservationId": "R-phone",
+                "reservationExpiresAt": 9999999999 }""",
+            code = "0012",
+        )
+        val p = CardProgress.of(info, nowSec = 1_000)
+        assertEquals("PHONE", info.identifiedBy)
+        assertEquals("code", p.kind)
+        assertTrue("телефонный клиент может списывать льготы", p.redeemEnabled)
+        assertTrue(p.giftKnown)
+        assertEquals(1500L, p.cashbackKopecks)
+    }
+
+    @Test
+    fun `server identifiedBy PHONE is parsed from resolve`() {
+        val info = parse(
+            """{ "ok": true, "cardCode": "0012", "kind": "code", "identifiedBy": "PHONE",
+                "paidCups": 0, "cupsForFree": 5, "freeAvailable": 0, "cashback": 0 }""",
+        )
+        assertEquals("PHONE", info.identifiedBy)
+        assertTrue(CardSession.isPhoneCard(info))
+    }
+
+    @Test
     fun `token with a live reservation can redeem`() {
         val info = parse(
             """{ "ok": true, "cardCode": "12", "paidCups": 0, "cupsForFree": 5, "freeAvailable": 1,

@@ -867,6 +867,7 @@ class MainActivity : AppCompatActivity() {
             )
             // Новый гость не наследует выбор льготы предыдущего.
             CheckoutChoice.clearCard(this)
+            benefitGuard.onCardCleared()
             cardEpoch++
             CardSession.set(this, info)
             lastCardCode = cardCode
@@ -952,11 +953,14 @@ class MainActivity : AppCompatActivity() {
                 orientation = LinearLayout.HORIZONTAL
                 setPadding(0, dp(10), 0, 0)
             }
-            actions.addView(btn("К заказу", "primary") { bind { dialog.dismiss() } },
+            actions.addView(btn("К заказу", "primary") { bind { info ->
+                dialog.dismiss()
+                handler.post { openAfterIdentify(info, autoClient = false, preferBonus = false) }
+            } },
                 LinearLayout.LayoutParams(0, dp(48), 1f))
             actions.addView(btn("Списать бонусы", "ghost") { bind { info ->
                 dialog.dismiss()
-                handler.post { openBonusSpendSheet(info) }
+                handler.post { openAfterIdentify(info, autoClient = false, preferBonus = true) }
             } }, LinearLayout.LayoutParams(0, dp(48), 1f).apply { leftMargin = dp(8) })
             result.addView(actions, LinearLayout.LayoutParams(MATCH, WRAP))
         }
@@ -1227,7 +1231,7 @@ class MainActivity : AppCompatActivity() {
                 for (i in 0 until childCount) getChildAt(i).layoutParams.height = dp(7)
             }, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(14) })
             col.addView(TextView(this).apply {
-                text = cardProgressLine(progress, inReceipt = true)
+                text = cardProgressLine(card, progress, inReceipt = true)
                 textSize = 10f; setTextColor(0xB3FFFFFF.toInt()); setPadding(0, dp(7), 0, 0)
             })
             val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(14), 0, 0) }
@@ -1367,6 +1371,12 @@ class MainActivity : AppCompatActivity() {
                 // Apply barcode that arrived while resolve was in flight.
                 val pendingScan = ScannerHub.poll()
                 if (info.code.isNotEmpty()) {
+                    val previous = CardSession.get(this)?.takeIf { it.code.isNotEmpty() }
+                    if (previous != null && previous.code != info.code && previous.cardCode != info.cardCode) {
+                        // Новый клиент: старый выбор льготы не должен утечь в чужой чек.
+                        CheckoutChoice.clearCard(this)
+                        benefitGuard.onCardCleared()
+                    }
                     cardEpoch++
                     CardSession.set(this, info)
                     Log.i(TAG, "card_resolved kind=${CardSession.kindOf(code)} free=${info.freeAvailable} cb=${info.cashbackKopecks} reserved=${info.reservationId != null}")
@@ -1400,7 +1410,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 safeRender()
                 // G02: сразу после привязки карты спрашиваем один раз, применить ли льготу.
-                if (info.code.isNotEmpty()) openClientScreen(info)
+                if (info.code.isNotEmpty()) openAfterIdentify(info, autoClient = true)
                 if (!pendingScan.isNullOrBlank() && !resolving) {
                     handleScannedCode(pendingScan)
                 }
@@ -1634,7 +1644,7 @@ class MainActivity : AppCompatActivity() {
             progress.cashbackKnown && progress.cashbackKopecks > 0L && !reserved && phone ->
                 "Бонусы можно списать на кассе."
             progress.cashbackKnown && progress.cashbackKopecks > 0L && !reserved ->
-                "Кэшбэк спишется только по QR клиента."
+                "Кэшбэк по номеру карты не списывается — нужен QR или телефон."
             else -> null
         }
     }
@@ -1643,12 +1653,16 @@ class MainActivity : AppCompatActivity() {
      * Подпись под прогрессом карты. Никогда не обещает списание, которого не будет:
      * по ручному коду сервер скрывает льготы, поэтому там — «по QR-карте».
      */
-    private fun cardProgressLine(progress: CardProgress, inReceipt: Boolean): String = when {
-        !progress.giftKnown && !progress.giftAvailable -> "Бонусы и подарок — по QR-карте"
-        progress.redeemEnabled && inReceipt -> "Бесплатный напиток доступен в этом чеке"
-        progress.giftAvailable && progress.kind == "code" -> "Подарок доступен · списание по QR-карте"
-        progress.giftAvailable -> "Подарок доступен"
-        else -> "Ещё ${progress.left} ${plural(progress.left, "чашка", "чашки", "чашек")} до бесплатного напитка"
+    private fun cardProgressLine(card: CardInfo, progress: CardProgress, inReceipt: Boolean): String {
+        val phone = CardSession.isPhoneCard(card)
+        return when {
+            !progress.giftKnown && !progress.giftAvailable -> "Бонусы и подарок — по QR-карте"
+            progress.redeemEnabled && inReceipt -> "Бесплатный напиток доступен в этом чеке"
+            progress.giftAvailable && progress.kind == "code" && !phone ->
+                "Подарок доступен · списание по QR-карте"
+            progress.giftAvailable -> "Подарок доступен"
+            else -> "Ещё ${progress.left} ${plural(progress.left, "чашка", "чашки", "чашек")} до бесплатного напитка"
+        }
     }
 
     private fun plural(n: Int, one: String, few: String, many: String): String {
@@ -4598,7 +4612,7 @@ class MainActivity : AppCompatActivity() {
             })
             addView(TextView(this@MainActivity).apply {
                 text = when {
-                    !reserved -> "Льготы недоступны: нет активного резерва. Отсканируйте QR заново."
+                    !reserved -> "Льготы недоступны: нет активного резерва. Повторите поиск клиента или отсканируйте QR."
                     card.freeAvailable > 0 -> "Доступен бесплатный напиток (6-й)"
                     else -> "Бесплатный напиток ещё не накоплен"
                 }
@@ -4611,6 +4625,120 @@ class MainActivity : AppCompatActivity() {
 
     private fun progressText(progress: CardProgress): String =
         if (progress.goal > 0) "Чашки: ${progress.cups} из ${progress.goal}" else "Чашки: ${progress.cups}"
+
+    /**
+     * Единая точка после идентификации клиента (QR, телефон, 4 цифры):
+     * 1) если есть активные сертификаты — сначала окно «Применить сертификат?»;
+     * 2) при отказе/отсутствии сертификата — бонусы/подарок по текущим правилам.
+     */
+    private fun openAfterIdentify(card: CardInfo, autoClient: Boolean, preferBonus: Boolean = false) {
+        val offers = ClientOffers.of(card, nowSec())
+        if (offers.vouchers.isNotEmpty()) {
+            if (!benefitGuard.ask(card.code, hasOffer = true)) return
+            openVoucherPrompt(card, offers)
+            return
+        }
+        if (autoClient) {
+            openClientScreen(card)
+        } else if (preferBonus) {
+            openDeclinedBenefits(card, offers)
+        }
+    }
+
+    /** После «Нет» на сертификате: сразу даём применить бонусы/кэшбэк, если они доступны. */
+    private fun openDeclinedBenefits(card: CardInfo, offers: ClientOffers) {
+        if (Cart.isEmpty()) {
+            notice = "Сертификат не применён. Бонусы можно выбрать после добавления позиций."
+            noticeKind = Kind.INFO
+            safeRender()
+            return
+        }
+        when {
+            offers.cashback && !offers.gift -> openBonusSpendSheet(card)
+            offers.gift || offers.cashback -> openClientScreen(card, force = true)
+        }
+    }
+
+    /** Компактное окно «Применить сертификат?» с явными «Да» и «Нет». */
+    private fun openVoucherPrompt(card: CardInfo, offers: ClientOffers) {
+        val vouchers = offers.vouchers
+        if (vouchers.isEmpty()) return
+        val dialog = BottomSheetDialog(this)
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(WHITE)
+        }
+        sheetHead(root, "Применить сертификат?", clientScreenSubtitle(card)) { dialog.dismiss() }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), 0, dp(16), dp(14))
+        }
+        sheetScroll(root, box)
+
+        var selectedId = vouchers.first().id
+        val cells = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        fun paint() {
+            cells.removeAllViews()
+            vouchers.forEachIndexed { index, v ->
+                val sub = buildString {
+                    append("−").append(VoucherCalc.amountLabel(v))
+                    if (v.redemptionMode == "multi") append(" · многоразовый")
+                    VoucherCalc.expiryLabel(v.expiresDay)?.let { append(" · до ").append(it) }
+                }
+                val cell = choiceCell("Сертификат «${v.title}»", sub, selectedId == v.id) {
+                    selectedId = v.id
+                    paint()
+                }
+                cells.addView(cell, LinearLayout.LayoutParams(MATCH, WRAP).apply {
+                    if (index > 0) topMargin = dp(6)
+                })
+            }
+        }
+        paint()
+        box.addView(cells)
+        box.addView(
+            noteRow("Сертификат — одна льгота на чек. После применения кэшбэк не списывается."),
+            LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(12) },
+        )
+
+        val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        actions.addView(btn("Нет", "ghost") {
+            dialog.dismiss()
+            handler.post { openDeclinedBenefits(card, offers) }
+        }, LinearLayout.LayoutParams(0, dp(50), 1f))
+        actions.addView(btn("Да, применить", "primary") {
+            val voucherId = selectedId
+            val fresh = ClientOffers.of(card, nowSec()).vouchers.firstOrNull { it.id == voucherId }
+            if (fresh == null) {
+                notice = "Резерв истёк — повторите поиск клиента"
+                noticeKind = Kind.WARN
+                dialog.dismiss()
+                safeRender()
+                return@btn
+            }
+            dialog.dismiss()
+            saveChoice(false, false, 0L, fresh.id)
+            notice = "Сертификат «${fresh.title}» применён"
+            noticeKind = Kind.INFO
+            safeRender()
+        }, LinearLayout.LayoutParams(0, dp(50), 1.5f).apply { leftMargin = dp(8) })
+        box.addView(actions, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(14) })
+
+        Fonts.apply(root)
+        dialog.setContentView(root)
+        styleSheet(dialog)
+        var closedOnce = false
+        dialog.setOnDismissListener {
+            if (closedOnce) return@setOnDismissListener
+            closedOnce = true
+            catalogSheetOpen = false
+            scheduleRepeatInterrupt()
+        }
+        catalogSheetOpen = true
+        dialog.show()
+        dialog.behavior.state = BottomSheetBehavior.STATE_EXPANDED
+        dialog.behavior.skipCollapsed = true
+    }
 
     /**
      * Окно клиента: карта, прогресс, подарок, ваучеры, кэшбэк — всё в одном месте.
@@ -4708,7 +4836,8 @@ class MainActivity : AppCompatActivity() {
         if (!offers.any) {
             box.addView(
                 noteRow(
-                    if (CardSession.effectiveKind(card) != "token") "Списание подарка и купона — только при идентификации по телефону."
+                    if (CardSession.effectiveKind(card) != "token" && !CardSession.isPhoneCard(card))
+                        "Списание подарка и купона — только по QR или телефону."
                     else "Сейчас у карты нет доступных льгот. Прогресс и кэшбэк сохраняются.",
                 ),
                 LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(12) },
@@ -6465,7 +6594,10 @@ class MainActivity : AppCompatActivity() {
             if (p.giftAvailable || p.cashbackKopecks > 0) {
                 root.addView(TextView(this).apply {
                     text = when {
-                        p.giftAvailable && p.kind == "code" -> "Подарок и бонусы останутся на карте: списание — по QR."
+                        p.giftAvailable && p.kind == "code" && !CardSession.isPhoneCard(card) ->
+                            "Подарок и бонусы останутся на карте: списание — по QR."
+                        p.giftAvailable && CardSession.isPhoneCard(card) ->
+                            "Подарок остался на карте — можно применить при следующей покупке."
                         p.giftAvailable -> "Подарок остался на карте — покажите QR на следующей покупке."
                         else -> "Бонусы на карте: ${p.cashbackKopecks / 100} ₽."
                     }
@@ -6921,4 +7053,3 @@ class MainActivity : AppCompatActivity() {
         val WHITE = UiKit.WHITE
     }
 }
-

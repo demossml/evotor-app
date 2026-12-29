@@ -61,6 +61,19 @@ class LoyaltyBenefitTest {
     }
 
     @Test
+    fun `phone identified card offers and applies voucher`() {
+        val phoneCard = card(
+            code = "0012",
+            vouchers = listOf(voucher15),
+            reservationId = "R-phone",
+        ).copy(kind = "code", identifiedBy = "PHONE")
+        assertTrue(LoyaltyPreview.canOffer(phoneCard, now))
+        val b = LoyaltyPreview.of(phoneCard, choice(voucher = 12), d("400"), emptyList(), now)
+        assertEquals(d("60.00"), b.voucher)
+        assertEquals(d("340.00"), b.payable)
+    }
+
+    @Test
     fun `voucher and cashback never both apply`() {
         val b = LoyaltyPreview.of(
             card(vouchers = listOf(voucher15)),

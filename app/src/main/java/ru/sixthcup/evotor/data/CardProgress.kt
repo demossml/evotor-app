@@ -3,11 +3,10 @@ package ru.sixthcup.evotor.data
 /**
  * Что касса показывает гостю про прогресс и подарок — считается из ответа `resolve`.
  *
- * Ключевая разница: **QR-токен** даёт резерв, поэтому сервер сообщает, сколько подарков реально
- * можно списать; **ручной цифровой код** резерва не создаёт, и backend обнуляет `freeAvailable`
- * и `cashback` (антифрод). Поэтому прогресс для ручного кода может быть известен, а списание —
- * никогда. Модель разделяет эти два факта: [giftAvailable] (что показать) и [redeemEnabled]
- * (что можно списать чеком).
+ * Ключевая разница: **QR-токен и телефонная идентификация** (в том числе по 4 цифрам) дают резерв,
+ * поэтому сервер сообщает, сколько подарков реально можно списать; **ручной цифровой код карты**
+ * резерва не создаёт, и backend обнуляет `freeAvailable`/`cashback` (антифрод). Модель разделяет
+ * эти два факта: [giftAvailable] (что показать) и [redeemEnabled] (что можно списать чеком).
  */
 data class CardProgress(
     /** Заполнено кружков в текущем цикле: 0…[goal]. */
@@ -17,7 +16,7 @@ data class CardProgress(
     val giftAvailable: Boolean,
     /** Сервер дал достаточные данные, чтобы утверждать это (иначе — «уточните по QR»). */
     val giftKnown: Boolean,
-    /** Списывать подарок в этом чеке можно только по QR с живым резервом. */
+    /** Списывать подарок в этом чеке можно по QR или телефону с живым резервом. */
     val redeemEnabled: Boolean,
     /** Кэшбэк в копейках. */
     val cashbackKopecks: Long,
@@ -32,7 +31,8 @@ data class CardProgress(
         fun of(info: CardInfo, nowSec: Long = System.currentTimeMillis() / 1000): CardProgress {
             val goal = info.cupsForFree.coerceAtLeast(1)
             val kind = CardSession.effectiveKind(info)
-            val manual = kind == "code"
+            // Телефонный resolve проводной контракт тоже отдаёт kind=code, но это не ручной код карты.
+            val manual = kind == "code" && !CardSession.isPhoneCard(info)
 
             // paidTotal (если сервер его отдал) — единственный точный источник: paidCups у ручного
             // кода означает остаток цикла, а не «сколько набрано».
