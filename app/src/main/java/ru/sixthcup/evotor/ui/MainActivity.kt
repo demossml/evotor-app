@@ -885,9 +885,44 @@ class MainActivity : AppCompatActivity() {
             notice = if (info.canRedeem) null else
                 "Карта привязана. Списание бонусов недоступно без подтверждения сервера."
             noticeKind = if (info.canRedeem) Kind.INFO else Kind.WARN
+            Log.i(
+                TAG,
+                "phone_card_applied card=${info.cardCode} canRedeem=${if (info.canRedeem) 1 else 0} " +
+                    "reserved=${info.reservationId != null} vouchers=${info.vouchers.size} " +
+                    "cashback=${info.cashbackKopecks}",
+            )
             screen = Screen.ORDER
             safeRender()
             after(info)
+        }
+
+        /** Телефонный/4-значный клиент: сразу привязываем карту и открываем выбор льготы. */
+        fun bindProfile(profile: CustomersApi.Profile, label: String, resolve: () -> CardInfo?) {
+            if (busy) return
+            busy = true
+            result.removeAllViews()
+            result.addView(banner("Проверяем карту…", Kind.INFO, 11f), LinearLayout.LayoutParams(MATCH, WRAP))
+            thread(name = "phone-card-bind") {
+                val resolved = try { resolve() } catch (t: Throwable) {
+                    Log.w(TAG, "phone_card_bind", t)
+                    null
+                }
+                runOnUiThread {
+                    busy = false
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    if (resolved == null || resolved.code.isEmpty()) {
+                        showError(
+                            if (resolved?.freeStatus == "ERROR") resolved.note ?: "Карта не найдена на сервере"
+                            else CustomersApi.NO_CONNECTION_MESSAGE,
+                        )
+                        return@runOnUiThread
+                    }
+                    applyCard(profile, resolved, label) { info ->
+                        dialog.dismiss()
+                        handler.post { openAfterIdentify(info, autoClient = false, preferBonus = false) }
+                    }
+                }
+            }
         }
 
         /**
@@ -1005,7 +1040,7 @@ class MainActivity : AppCompatActivity() {
                             !created.ok -> showError(profileError(created))
                             created.cardCode.isNullOrBlank() ->
                                 showError("Сервер не вернул номер карты. Карта не выдана.")
-                            else -> renderProfile(created, PhoneUtil.masked(digits)) {
+                            else -> bindProfile(created, PhoneUtil.masked(digits)) {
                                 LoyaltyApi.resolveByPhone(digits)
                             }
                         }
@@ -1039,7 +1074,10 @@ class MainActivity : AppCompatActivity() {
                         return@runOnUiThread
                     }
                     val label = selected.profile.phoneMasked ?: match.phoneHint ?: "•••• $suffix"
-                    renderProfile(selected.profile, label) { selected.loyalty }
+                    applyCard(selected.profile, selected.loyalty, label) { info ->
+                        dialog.dismiss()
+                        handler.post { openAfterIdentify(info, autoClient = false, preferBonus = false) }
+                    }
                 }
             }
         }
@@ -1151,7 +1189,7 @@ class MainActivity : AppCompatActivity() {
                     if (isFinishing || isDestroyed) return@runOnUiThread
                     when {
                         !found.ok -> showError(profileError(found))
-                        found.found -> renderProfile(found, PhoneUtil.masked(digits)) {
+                        found.found -> bindProfile(found, PhoneUtil.masked(digits)) {
                             LoyaltyApi.resolveByPhone(digits)
                         }
                         else -> renderCreate(digits)
@@ -4667,6 +4705,12 @@ class MainActivity : AppCompatActivity() {
      */
     private fun openAfterIdentify(card: CardInfo, autoClient: Boolean, preferBonus: Boolean = false) {
         val offers = ClientOffers.of(card, nowSec())
+        Log.i(
+            TAG,
+            "benefit_offers card=${card.cardCode} canRedeem=${if (card.canRedeem) 1 else 0} " +
+                "reserved=${DiscountCalc.reserved(card, nowSec())} vouchers=${offers.vouchers.size} " +
+                "cashback=${offers.cashback} gift=${offers.gift}",
+        )
         if (!offers.any) {
             if (autoClient) openClientScreen(card)
             return
@@ -4809,9 +4853,11 @@ class MainActivity : AppCompatActivity() {
             safeRender()
         }
         if (DiscountCalc.reserved(card, nowSec()) && card.reservationId != null) {
+            Log.i(TAG, "voucher_choice id=${voucher.id} reserved=1")
             applyTo(card)
             return
         }
+        Log.i(TAG, "voucher_choice id=${voucher.id} reserved=0 refreshing")
         notice = "Обновляем резерв…"
         noticeKind = Kind.INFO
         safeRender()
@@ -4895,6 +4941,7 @@ class MainActivity : AppCompatActivity() {
 
     /** Выбор суммы баллов: для QR/телефона с истёкшим резервом сначала продлеваем карту. */
     private fun openCashbackChoice(card: CardInfo) {
+        Log.i(TAG, "cashback_choice balance=${card.cashbackKopecks} cartEmpty=${Cart.isEmpty()}")
         if (Cart.isEmpty()) {
             pendingCashbackSheet = true
             notice = "Добавьте позиции — откроем выбор суммы баллов."
