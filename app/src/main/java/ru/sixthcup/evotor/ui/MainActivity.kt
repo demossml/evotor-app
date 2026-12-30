@@ -42,8 +42,10 @@ import androidx.recyclerview.widget.RecyclerView
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
 import com.google.android.material.bottomsheet.BottomSheetBehavior
 import com.google.android.material.bottomsheet.BottomSheetDialog
+import org.json.JSONObject
 import ru.sixthcup.evotor.BuildConfig
 import ru.sixthcup.evotor.R
+import ru.sixthcup.evotor.data.CardScreenRefreshGate
 import ru.sixthcup.evotor.data.CardInfo
 import ru.sixthcup.evotor.data.SheetToppings
 import ru.sixthcup.evotor.data.SheetContract
@@ -61,6 +63,7 @@ import ru.sixthcup.evotor.data.CardRefresh
 import ru.sixthcup.evotor.data.RefreshOutcome
 import ru.sixthcup.evotor.data.RefreshResult
 import ru.sixthcup.evotor.data.PhoneRenewal
+import ru.sixthcup.evotor.data.PendingReserveCallbacks
 import ru.sixthcup.evotor.data.VoucherRenewalPolicy
 import ru.sixthcup.evotor.data.QueueNumber
 import ru.sixthcup.evotor.data.QueueNumberStore
@@ -69,6 +72,7 @@ import ru.sixthcup.evotor.data.SalePrintStore
 import ru.sixthcup.evotor.data.ChoicePrintStore
 import ru.sixthcup.evotor.data.CardSession
 import ru.sixthcup.evotor.net.ShiftApi
+import ru.sixthcup.evotor.net.DeviceLog
 import ru.sixthcup.evotor.data.OrderQueueStore
 import ru.sixthcup.evotor.data.QueueOps
 import ru.sixthcup.evotor.data.QueueOrder
@@ -190,9 +194,10 @@ class MainActivity : AppCompatActivity() {
     private var lastCardLabel: String? = null
     /** Телефонная идентичность переживает пересоздание Activity в CardSession.phoneUserId/phoneSuffix. */
     private var reservationRefreshing = false
-    private var pendingReserveCb: ((CardInfo?, Boolean) -> Unit)? = null
+    private val pendingReserveCbs = PendingReserveCallbacks<(CardInfo?, Boolean) -> Unit>()
     private var lastMissingPhoneIdentity: String? = null
     private var pendingCashbackSheet = false
+    private var cardScreenRefreshed = false
 
     private var chipsScroll: HorizontalScrollView? = null
     private var chipsRow: LinearLayout? = null
@@ -366,6 +371,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun applyScan(code: String) {
+        cardScreenRefreshed = CardScreenRefreshGate.onLeave()
         screen = Screen.CARD
         safeRender()
         input?.setText(code)
@@ -410,7 +416,14 @@ class MainActivity : AppCompatActivity() {
             }
             loadProducts(userInitiated = false)
             safeRender()
-            Log.i(TAG, "app_start v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) store=${StoreUuidResolver.peek(this)?.take(8)}")
+            val storeShort = StoreUuidResolver.peek(this)?.take(8)
+            DeviceLog.info(
+                "app_start",
+                JSONObject()
+                    .put("versionName", BuildConfig.VERSION_NAME)
+                    .put("versionCode", BuildConfig.VERSION_CODE)
+                    .put("store", storeShort ?: ""),
+            )
         } catch (e: Throwable) {
             Log.e(TAG, "onCreate", e)
             Toast.makeText(this, "Не удалось запустить приложение. Перезапустите его.", Toast.LENGTH_LONG).show()
@@ -700,6 +713,7 @@ class MainActivity : AppCompatActivity() {
         scroll.visibility = View.VISIBLE; orderPane.visibility = View.GONE
         root.setPadding(dp(12), dp(8), dp(12), dp(16))
         bottomBar.setPadding(dp(12), dp(6), dp(12), dp(6)); bottomBar.setBackgroundColor(PAGE)
+        if (screen != Screen.CARD) cardScreenRefreshed = CardScreenRefreshGate.onLeave()
         when (screen) {
             Screen.CARD -> renderCard()
             Screen.ORDER -> renderOrder()
@@ -732,8 +746,13 @@ class MainActivity : AppCompatActivity() {
     /** Экран CARD = витрина под листом «Карта гостя» (`guest-sheet` в index). */
     private fun renderCard() {
         renderOrder()
-        // Открыли карту гостя — один раз подтягиваем свежее состояние с сервера.
-        if (CardSession.get(this)?.code?.isNotEmpty() == true) refreshCardAsync()
+        // Открыли карту гостя — один раз на вход подтягиваем свежее состояние с сервера.
+        val card = CardSession.get(this)?.takeIf { it.code.isNotEmpty() }
+        if (card != null && CardScreenRefreshGate.onEnter(cardScreenRefreshed)) {
+            cardScreenRefreshed = true
+            DeviceLog.info("card_screen_refresh", JSONObject().put("action", "enter"))
+            refreshCardAsync()
+        }
         val existing = guestDialog
         if (existing != null && existing.isShowing) { fillGuest(); return }
         openGuestSheet()
@@ -890,8 +909,9 @@ class MainActivity : AppCompatActivity() {
             benefitGuard.onCardCleared()
             pendingCashbackSheet = false
             reservationRefreshing = false
-            pendingReserveCb = null
+            pendingReserveCbs.clear()
             lastMissingPhoneIdentity = null
+            cardScreenRefreshed = CardScreenRefreshGate.onLeave()
             cardEpoch++
             CardSession.set(this, info)
             lastCardCode = cardCode
@@ -899,12 +919,17 @@ class MainActivity : AppCompatActivity() {
             notice = if (info.canRedeem) null else
                 "Карта привязана. Списание бонусов недоступно без подтверждения сервера."
             noticeKind = if (info.canRedeem) Kind.INFO else Kind.WARN
-            Log.i(
-                TAG,
-                "phone_card_applied card=${info.cardCode} canRedeem=${if (info.canRedeem) 1 else 0} " +
-                    "reserved=${info.reservationId != null} vouchers=${info.vouchers.size} " +
-                    "cashback=${info.cashbackKopecks} userId=${identity?.userId ?: 0} " +
-                    "renew=${if (identity != null) 1 else 0}",
+            DeviceLog.info(
+                "phone_card_applied",
+                JSONObject()
+                    .put("userId", identity?.userId ?: 0)
+                    .put("renew", identity != null)
+                    .put("canRedeem", info.canRedeem)
+                    .put("reserved", info.reservationId != null)
+                    .put("vouchers", info.vouchers.size)
+                    .put("cashback", info.cashbackKopecks)
+                    .put("kind", info.kind ?: "code")
+                    .put("masked", DeviceLog.maskCard(info.cardCode)),
             )
             screen = Screen.ORDER
             safeRender()
@@ -1440,12 +1465,20 @@ class MainActivity : AppCompatActivity() {
                         CheckoutChoice.clearCard(this)
                         benefitGuard.onCardCleared()
                     }
-                    pendingReserveCb = null
+                    pendingReserveCbs.clear()
                     lastMissingPhoneIdentity = null
                     pendingCashbackSheet = false
+                    cardScreenRefreshed = CardScreenRefreshGate.onLeave()
                     cardEpoch++
                     CardSession.set(this, info)
-                    Log.i(TAG, "card_resolved kind=${CardSession.kindOf(code)} free=${info.freeAvailable} cb=${info.cashbackKopecks} reserved=${info.reservationId != null}")
+                    DeviceLog.info(
+                        "card_resolved",
+                        JSONObject()
+                            .put("kind", CardSession.kindOf(code))
+                            .put("free", info.freeAvailable)
+                            .put("cb", info.cashbackKopecks)
+                            .put("reserved", info.reservationId != null),
+                    )
                     lastCardCode = code; lastCardLabel = info.cardCode.ifBlank { null }
                     screen = Screen.ORDER
                     // Причина сбоя/ограничения остаётся видна на экране заказа.
@@ -3341,8 +3374,9 @@ class MainActivity : AppCompatActivity() {
         lastCardLabel = null
         pendingCashbackSheet = false
         reservationRefreshing = false
-        pendingReserveCb = null
+        pendingReserveCbs.clear()
         lastMissingPhoneIdentity = null
+        cardScreenRefreshed = CardScreenRefreshGate.onLeave()
         benefitGuard.onCardCleared()
     }
 
@@ -3350,6 +3384,37 @@ class MainActivity : AppCompatActivity() {
         CheckoutChoice.save(this, free, cashback, kopecks, voucherId)
         adapter?.notifyDataSetChanged()
         updateBar()
+        DeviceLog.info(
+            "choice_saved",
+            JSONObject()
+                .put("free", free)
+                .put("cb", cashback)
+                .put("kopecks", kopecks)
+                .put("voucher", voucherId ?: 0)
+                .put("gross", Cart.gross().toPlainString())
+                .put("payable", cartTotalRub().toPlainString()),
+        )
+        logPreviewState()
+    }
+
+    /** Диагностика: что видит расчёт цены после выбора льготы. */
+    private fun logPreviewState() {
+        val card = CardSession.get(this) ?: return
+        val choice = currentChoice()
+        if (choice.voucherId == null && !choice.cashback && !choice.free) return
+        val benefits = currentBenefits()
+        DeviceLog.info(
+            "preview_state",
+            JSONObject()
+                .put("voucherId", choice.voucherId ?: 0)
+                .put("voucherInSession", choice.voucherId?.let { id -> card.vouchers.any { it.id == id } } ?: false)
+                .put("reserved", DiscountCalc.reserved(card, nowSec()))
+                .put("canRedeem", card.canRedeem)
+                .put("gross", Cart.gross().toPlainString())
+                .put("voucherDiscount", benefits.voucher.toPlainString())
+                .put("cashback", choice.cashback)
+                .put("payable", benefits.payable.toPlainString()),
+        )
     }
 
     /** Корзина изменилась: обновить плашки «×N» (payload, без перебинда) и нижнюю полосу. */
@@ -3370,6 +3435,7 @@ class MainActivity : AppCompatActivity() {
         if (Cart.isEmpty()) recShown = false
         adapter?.refreshQty()
         updateBar()
+        if (currentChoice().voucherId != null) logPreviewState()
         // Скидку комбо читает DiscountIntegrationService при открытии чека.
         CheckoutChoice.saveCombo(this, comboDiscountRub())
         val card = CardSession.get(this)?.takeIf { it.code.isNotEmpty() }
@@ -4709,11 +4775,15 @@ class MainActivity : AppCompatActivity() {
      */
     private fun openAfterIdentify(card: CardInfo, autoClient: Boolean, preferBonus: Boolean = false) {
         val offers = ClientOffers.of(card, nowSec())
-        Log.i(
-            TAG,
-            "benefit_offers card=${card.cardCode} canRedeem=${if (card.canRedeem) 1 else 0} " +
-                "reserved=${DiscountCalc.reserved(card, nowSec())} vouchers=${offers.vouchers.size} " +
-                "cashback=${offers.cashback} gift=${offers.gift}",
+        DeviceLog.info(
+            "benefit_offers",
+            JSONObject()
+                .put("kind", card.kind ?: "code")
+                .put("canRedeem", card.canRedeem)
+                .put("reserved", DiscountCalc.reserved(card, nowSec()))
+                .put("vouchers", offers.vouchers.size)
+                .put("cashback", offers.cashback)
+                .put("gift", offers.gift),
         )
         if (!offers.any) {
             if (autoClient) openClientScreen(card)
@@ -4844,9 +4914,21 @@ class MainActivity : AppCompatActivity() {
 
     /** Применить выбранный сертификат; если резерв истёк — сначала продлить его. */
     private fun applyVoucherChoice(card: CardInfo, voucher: ResolveVoucher) {
+        DeviceLog.info(
+            "voucher_choice_enter",
+            JSONObject()
+                .put("id", voucher.id)
+                .put("reservation", card.reservationId ?: "")
+                .put("exp", card.reservationExpiresAt)
+                .put("canRedeem", card.canRedeem)
+                .put("vouchers", card.vouchers.size)
+                .put("reserved", DiscountCalc.reserved(card, nowSec())),
+        )
         fun applyTo(freshCard: CardInfo?) {
             val fresh = freshCard?.let { ClientOffers.of(it, nowSec()).vouchers.firstOrNull { v -> v.id == voucher.id } }
+            DeviceLog.info("voucher_choice_apply", JSONObject().put("id", voucher.id).put("fresh", fresh != null))
             if (fresh == null) {
+                if (currentChoice().voucherId == voucher.id) saveChoice(false, false, 0L, null)
                 notice = "Сертификат больше недоступен — повторите поиск клиента"
                 noticeKind = Kind.WARN
             } else {
@@ -4857,11 +4939,11 @@ class MainActivity : AppCompatActivity() {
             safeRender()
         }
         if (DiscountCalc.reserved(card, nowSec()) && card.reservationId != null) {
-            Log.i(TAG, "voucher_choice id=${voucher.id} reserved=1")
+            DeviceLog.info("voucher_choice_path", JSONObject().put("id", voucher.id).put("reserved", true))
             applyTo(card)
             return
         }
-        Log.i(TAG, "voucher_choice id=${voucher.id} reserved=0 refreshing")
+        DeviceLog.info("voucher_choice_path", JSONObject().put("id", voucher.id).put("reserved", false))
         notice = "Обновляем резерв…"
         noticeKind = Kind.INFO
         safeRender()
@@ -4869,7 +4951,11 @@ class MainActivity : AppCompatActivity() {
             if (ok && fresh != null) {
                 applyTo(fresh)
             } else {
-                notice = "Резерв истёк — повторите поиск клиента"
+                notice = if (CardSession.isPhoneCard(card) && PhoneRenewal.credential(card) == null) {
+                    "Не удалось продлить карту — повторите поиск клиента"
+                } else {
+                    "Резерв истёк — повторите поиск клиента"
+                }
                 noticeKind = Kind.WARN
                 safeRender()
             }
@@ -4902,7 +4988,10 @@ class MainActivity : AppCompatActivity() {
             // Старая сессия PHONE без идентичности: продлить нельзя, но и молчать нельзя.
             if (lastMissingPhoneIdentity != card.code) {
                 lastMissingPhoneIdentity = card.code
-                Log.w(TAG, "phone_identity_missing card=${card.cardCode}")
+                DeviceLog.warn(
+                    "phone_identity_missing",
+                    JSONObject().put("masked", DeviceLog.maskCard(card.cardCode)),
+                )
             }
             return null
         }
@@ -4915,7 +5004,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun ensureReservation(card: CardInfo, onReady: (CardInfo?, Boolean) -> Unit) {
         if (reservationRefreshing) {
-            pendingReserveCb = onReady
+            pendingReserveCbs.add(onReady)
             return
         }
         reservationRefreshing = true
@@ -4924,18 +5013,17 @@ class MainActivity : AppCompatActivity() {
             val fresh = try {
                 fetchFreshCard(card)
             } catch (t: Throwable) {
-                Log.w(TAG, "reserve_refresh_failed", t)
+                DeviceLog.warn("reserve_refresh_failed", JSONObject().put("error", t.javaClass.simpleName))
                 null
             }
             runOnUiThread {
                 reservationRefreshing = false
-                val cb = pendingReserveCb
-                pendingReserveCb = null
+                val queued = pendingReserveCbs.drain()
                 if (isFinishing || isDestroyed) return@runOnUiThread
                 if (epoch != cardEpoch) return@runOnUiThread
                 if (fresh != null) CardSession.set(this, fresh)
                 onReady(fresh, fresh != null)
-                cb?.invoke(fresh, fresh != null)
+                queued.forEach { it(fresh, fresh != null) }
             }
         }
     }
@@ -4980,6 +5068,10 @@ class MainActivity : AppCompatActivity() {
         noticeKind = Kind.INFO
         ensureReservation(card) { fresh, ok ->
             val offered = fresh != null && ClientOffers.of(fresh, nowSec()).vouchers.any { it.id == choice.voucherId }
+            DeviceLog.info(
+                "voucher_renew",
+                JSONObject().put("voucherId", choice.voucherId).put("ok", ok).put("offered", offered),
+            )
             when (VoucherRenewalPolicy.decide(ok, offered)) {
                 VoucherRenewalPolicy.Decision.DROP -> {
                     saveChoice(false, false, 0L, null)
@@ -5811,7 +5903,7 @@ class MainActivity : AppCompatActivity() {
                     )
                 }
             } catch (t: Throwable) {
-                Log.w(TAG, "card_refresh_failed", t)
+                DeviceLog.warn("card_refresh_failed", JSONObject().put("error", t.javaClass.simpleName))
                 null
             }
             runOnUiThread {
@@ -5836,7 +5928,7 @@ class MainActivity : AppCompatActivity() {
                             else "Карта обновлена: ${p.cups} из ${p.goal} чашек"
                             noticeKind = Kind.INFO
                         }
-                        safeRender()
+                        if (screen == Screen.CARD) fillGuest() else safeRender()
                     }
                     else -> Unit
                 }
@@ -7315,14 +7407,21 @@ class MainActivity : AppCompatActivity() {
         stopCardPoll()
         stopOrdersPoll()
         stopKitchenPoll()
+        DeviceLog.flushNow()
         try { unregisterReceiver(scanReceiver) } catch (_: Exception) {}
         super.onPause()
     }
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
+        DeviceLog.info("back", JSONObject().put("screen", screen.name))
         when (screen) {
-            Screen.ORDER -> { notice = null; screen = Screen.CARD; safeRender() }
+            Screen.ORDER -> {
+                notice = null
+                cardScreenRefreshed = CardScreenRefreshGate.onLeave()
+                screen = Screen.CARD
+                safeRender()
+            }
             Screen.SHIFT -> { screen = Screen.ORDER; safeRender() }
             Screen.POSTPAY -> {
                 forgetCard()

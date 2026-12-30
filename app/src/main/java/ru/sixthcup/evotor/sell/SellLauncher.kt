@@ -3,6 +3,7 @@ package ru.sixthcup.evotor.sell
 import android.app.Activity
 import android.os.Looper
 import android.util.Log
+import org.json.JSONObject
 import ru.evotor.framework.core.IntegrationManagerCallback
 import ru.evotor.framework.core.IntegrationManagerFuture
 import ru.evotor.framework.core.action.command.open_receipt_command.OpenSellReceiptCommand
@@ -27,6 +28,7 @@ import ru.sixthcup.evotor.data.PendingPayment
 import ru.sixthcup.evotor.data.PreorderPullSession
 import ru.sixthcup.evotor.data.QueueNumberStore
 import ru.sixthcup.evotor.data.VoucherCalc
+import ru.sixthcup.evotor.net.DeviceLog
 import java.math.BigDecimal
 
 /**
@@ -214,10 +216,19 @@ object SellLauncher {
                     extrasHasOp = card.reservationId != null
                     // Ваучер уходит только если он реально даёт скидку (резерв есть, stackable соблюдён).
                     extrasVoucher = if (split.voucherKopecks > 0L) voucher?.id ?: 0 else 0
-                    Log.i(
-                        "SellLauncher",
-                        "receipt_discount free=${extrasFree} cb=$extrasCb voucher=$extrasVoucher " +
-                            "voucherRub=${calc.voucher.toPlainString()} total=${calc.total.toPlainString()}",
+                Log.i(
+                    "SellLauncher",
+                    "receipt_discount free=${extrasFree} cb=$extrasCb voucher=$extrasVoucher " +
+                        "voucherRub=${calc.voucher.toPlainString()} total=${calc.total.toPlainString()}",
+                )
+                    DeviceLog.info(
+                        "receipt_discount",
+                        JSONObject()
+                            .put("free", extrasFree)
+                            .put("cb", extrasCb)
+                            .put("voucher", extrasVoucher)
+                            .put("voucherRub", calc.voucher.toPlainString())
+                            .put("total", calc.total.toPlainString()),
                     )
                     SetExtra(
                         CardSession.extras(
@@ -284,6 +295,15 @@ object SellLauncher {
                                 Log.i(
                                     "SellLauncher",
                                     "extras_written v=2 hasOp=$extrasHasOp free=$extrasFree cb=$extrasCb voucher=$extrasVoucher",
+                                )
+                                DeviceLog.info(
+                                    "extras_written",
+                                    JSONObject()
+                                        .put("v", 2)
+                                        .put("hasOp", extrasHasOp)
+                                        .put("free", extrasFree)
+                                        .put("cb", extrasCb)
+                                        .put("voucher", extrasVoucher),
                                 )
                             }
                             deliver(Outcome(true, "Чек открыт"))

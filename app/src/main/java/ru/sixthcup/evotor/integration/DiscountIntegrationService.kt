@@ -22,6 +22,7 @@ import ru.sixthcup.evotor.data.SalePrintStore
 import ru.sixthcup.evotor.data.CardInfo
 import ru.sixthcup.evotor.data.CardProgress
 import ru.sixthcup.evotor.data.VoucherCalc
+import ru.sixthcup.evotor.net.DeviceLog
 import java.math.BigDecimal
 import java.math.RoundingMode
 
@@ -129,11 +130,24 @@ class DiscountIntegrationService : IntegrationService() {
                             "on_positions=${split.positionDiscountKopecks} receiptPositions=${prices.size} " +
                             "receipt_discount=0 reason=already_on_positions",
                     )
+                    DeviceLog.info(
+                        "fiscal_discount",
+                        JSONObject()
+                            .put("gross", grossKopecks)
+                            .put("discount", split.positionDiscountKopecks)
+                            .put("net", grossKopecks - split.positionDiscountKopecks)
+                            .put("gift", freeApplied)
+                            .put("voucher", split.voucherId ?: 0)
+                            .put("cashback", cbKopecks)
+                            .put("combo", split.comboKopecks)
+                            .put("receiptPositions", prices.size),
+                    )
                     // extras уже записал SellLauncher; чековую скидку не возвращаем — иначе удвоение.
                     callback.skip()
                 } catch (t: Throwable) {
                     // Тихий skip скрывал дефект: пишем причину и показываем кассиру сообщение.
                     Log.e("DiscountIntegration", "discount_failed", t)
+                    DeviceLog.error("discount_failed", JSONObject().put("error", t.javaClass.simpleName))
                     DiscountFailure.report(applicationContext, t.javaClass.simpleName)
                     try { callback.skip() } catch (_: Exception) {}
                 }

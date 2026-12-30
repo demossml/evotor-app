@@ -93,4 +93,27 @@ class PhoneCertificateFlowTest {
         assertFalse(sc.has("voucherId"))
         assertEquals(5000L, sc.getLong("cb"))
     }
+
+    @Test
+    fun `persisted phone card applies certificate to cart and changes price`() {
+        val card = CardInfoJson.decode(CardInfoJson.encode(phoneCard()))!!
+        val voucherId = card.vouchers.single().id
+        assertTrue(ClientOffers.of(card, 1_000).vouchers.any { it.id == voucherId })
+
+        val line = CartLine("p-1", "Latte", BigDecimal("480.00"), BigDecimal.ONE, null, false)
+        val choice = Choice.normalize(free = false, cashback = false, cashbackKopecks = 0L, voucherId = voucherId)
+        val benefits = LoyaltyPreview.of(card, choice, line.priceRub, emptyList(), 1_000, lines = listOf(line))
+        assertEquals(BigDecimal("72.00"), benefits.voucher)
+        assertEquals(BigDecimal("408.00"), benefits.payable)
+
+        val split = FiscalCalc.split(line.priceRub, emptyList(), card, choice, 1_000)
+        assertEquals(7200L, split.voucherKopecks)
+        assertEquals(voucherId, split.voucherId)
+
+        val sc = CardSession.sc(card, freeApplied = false, cashbackKopecks = 0L, voucherId = voucherId)
+        assertEquals(voucherId, sc.getInt("voucherId"))
+        assertEquals("R-phone", sc.getString("op"))
+        assertEquals(0L, sc.getLong("cb"))
+        assertFalse(ClientOffers.of(card, 1_000).vouchers.isEmpty())
+    }
 }
