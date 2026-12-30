@@ -214,7 +214,8 @@ class FiscalDiscountTest {
         val lines = listOf(line(price = "250"), line(uuid = "cake", price = "150", eligible = false))
         val split = FiscalCalc.split(d("400"), emptyList(), card(freeAvailable = 0, vouchers = listOf(v)), choice(voucher = 12), now)
         val fiscal = FiscalLines.build(lines, split)
-        assertEquals(40000L - 6000L, FiscalLines.payableKopecks(fiscal))
+        // 15% с округлением цены каждой единицы вверх до рубля: 250 -> 213, 150 -> 128.
+        assertEquals(40000L - 5900L, FiscalLines.payableKopecks(fiscal))
     }
 
     @Test

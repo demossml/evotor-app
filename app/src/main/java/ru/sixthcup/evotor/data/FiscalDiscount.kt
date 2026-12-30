@@ -26,6 +26,8 @@ data class FiscalSplit(
     val cashbackKopecks: Long = 0L,
     val comboKopecks: Long = 0L,
     val orderBenefitKopecks: Long = 0L,
+    /** Процент сертификата, если применён percent-ваучер; нужен для округления цены вверх до рубля. */
+    val voucherPercent: Int? = null,
 ) {
     val totalDiscountKopecks: Long get() = positionDiscountKopecks + receiptDiscountKopecks
 }
@@ -95,6 +97,7 @@ object FiscalCalc {
             voucherKopecks = voucherKopecks,
             cashbackKopecks = cashbackKopecks,
             comboKopecks = comboKopecks,
+            voucherPercent = voucher?.takeIf { it.isPercent && voucherKopecks > 0L }?.value,
         )
     }
 

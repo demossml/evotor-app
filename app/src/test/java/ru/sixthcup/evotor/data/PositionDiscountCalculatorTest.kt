@@ -61,6 +61,23 @@ class PositionDiscountCalculatorTest {
     }
 
     @Test
+    fun `percent voucher rounds final unit price up to whole ruble`() {
+        val line250 = listOf(line(price = "250.00"))
+        val split250 = splitFor(line250, listOf(voucher15), voucher15.id)
+        val applied250 = PositionDiscountCalculator.apply(line250, split250)
+        assertEquals(21300L, applied250.units.single().finalPriceKopecks)
+        assertEquals(3700L, applied250.appliedDiscountKopecks)
+        assertEquals(21300L, applied250.payableKopecks)
+
+        val line333 = listOf(line(price = "333.00"))
+        val split333 = splitFor(line333, listOf(voucher15), voucher15.id)
+        val applied333 = PositionDiscountCalculator.apply(line333, split333)
+        assertEquals(28400L, applied333.units.single().finalPriceKopecks)
+        assertEquals(4900L, applied333.appliedDiscountKopecks)
+        assertEquals(28400L, applied333.payableKopecks)
+    }
+
+    @Test
     fun `fixed voucher is capped by base and uses kopecks`() {
         assertEquals(30000L, PositionDiscountCalculator.voucherDiscountKopecks(48000L, fixed300))
         assertEquals(18000L, PositionDiscountCalculator.voucherDiscountKopecks(18000L, fixed300))

@@ -127,13 +127,25 @@ object PositionDiscountCalculator {
                 giftApplied = take
             }
         }
-        val voucherApplied = allocateSequential(units, split.voucherKopecks)
+        val percent = split.voucherPercent?.takeIf { split.voucherKopecks > 0L && !split.giftApplied }
+        val voucherApplied = if (percent != null) {
+            allocateVoucherPercentRoundedToRuble(units, percent)
+        } else {
+            allocateSequential(units, split.voucherKopecks)
+        }
         val cashbackApplied = allocateSequential(units, split.cashbackKopecks)
         val comboApplied = allocateCombo(units, split.comboKopecks)
         val orderApplied = allocateSequential(units, split.orderBenefitKopecks)
         // Страховка от расхождения округления/пола: остаток — по порядку.
         val accounted = giftApplied + voucherApplied + cashbackApplied + comboApplied + orderApplied
-        val leftover = (split.positionDiscountKopecks - accounted).coerceAtLeast(0L)
+        val leftover = if (percent != null) {
+            // Разницу округления цены до рубля в пользу кассы не раздаём обратно.
+            val otherRequested = (split.positionDiscountKopecks - split.voucherKopecks).coerceAtLeast(0L)
+            val otherApplied = giftApplied + cashbackApplied + comboApplied + orderApplied
+            (otherRequested - otherApplied).coerceAtLeast(0L)
+        } else {
+            (split.positionDiscountKopecks - accounted).coerceAtLeast(0L)
+        }
         if (leftover > 0L) allocateSequential(units, leftover)
 
         val pricedUnits = units.map { u ->
@@ -203,6 +215,26 @@ object PositionDiscountCalculator {
             remaining -= take
         }
         return amount - remaining
+    }
+
+    /**
+     * Процентный сертификат: цена единицы = ceil(цена / 100 * (100 - процент))
+     * с округлением вверх до целого рубля. Остаток копеек остаётся у кассы.
+     */
+    private fun allocateVoucherPercentRoundedToRuble(units: List<MutableUnit>, percent: Int): Long {
+        val p = percent.coerceIn(0, 100)
+        var applied = 0L
+        for (unit in units) {
+            if (unit.originalPriceKopecks <= 0L) continue
+            val numerator = unit.originalPriceKopecks * (100L - p)
+            val roundedRubles = (numerator + 9999L) / 10000L
+            val finalPrice = (roundedRubles * 100L).coerceAtLeast(MIN_UNIT_PRICE_KOPECKS)
+                .coerceAtMost(unit.originalPriceKopecks)
+            val discount = (unit.originalPriceKopecks - finalPrice).coerceAtLeast(0L)
+            unit.discountKopecks += discount
+            applied += discount
+        }
+        return applied
     }
 
     /** Комбо: пропорционально ценам единиц одной группы, с добором остатка. */
