@@ -60,6 +60,8 @@ import ru.sixthcup.evotor.data.VoucherCalc
 import ru.sixthcup.evotor.data.CardRefresh
 import ru.sixthcup.evotor.data.RefreshOutcome
 import ru.sixthcup.evotor.data.RefreshResult
+import ru.sixthcup.evotor.data.PhoneRenewal
+import ru.sixthcup.evotor.data.VoucherRenewalPolicy
 import ru.sixthcup.evotor.data.QueueNumber
 import ru.sixthcup.evotor.data.QueueNumberStore
 import ru.sixthcup.evotor.data.SaleConfirmStore
@@ -186,11 +188,10 @@ class MainActivity : AppCompatActivity() {
     private var noticeKind: Kind = Kind.ERROR
     private var lastCardCode: String? = null   // только в памяти процесса, на диск не пишется
     private var lastCardLabel: String? = null
-    /** Credential последней телефонной идентификации — для продления резерва перед чеком. */
-    private var phoneBindSuffix: String? = null
-    private var phoneBindUserId: Int? = null
-    private var phoneBindFull: String? = null
+    /** Телефонная идентичность переживает пересоздание Activity в CardSession.phoneUserId/phoneSuffix. */
     private var reservationRefreshing = false
+    private var pendingReserveCb: ((CardInfo?, Boolean) -> Unit)? = null
+    private var lastMissingPhoneIdentity: String? = null
     private var pendingCashbackSheet = false
 
     private var chipsScroll: HorizontalScrollView? = null
@@ -857,12 +858,21 @@ class MainActivity : AppCompatActivity() {
         renderModeHint()
 
         /** Привязка подтверждённой карты: профиль + уже полученный resolve. */
-        fun applyCard(profile: CustomersApi.Profile, resolved: CardInfo, label: String, after: (CardInfo) -> Unit) {
+        fun applyCard(
+            profile: CustomersApi.Profile,
+            resolved: CardInfo,
+            label: String,
+            phone: String? = null,
+            suffixIt: String? = null,
+            after: (CardInfo) -> Unit,
+        ) {
             val cardCode = profile.cardCode?.trim().orEmpty()
             if (cardCode.isEmpty()) {
                 showError("Сервер не вернул номер карты. Карта не выдана.")
                 return
             }
+            val identity = PhoneRenewal.fromSuffix(suffixIt.orEmpty(), profile.userId)
+                ?: PhoneRenewal.of(phone, profile.userId)
             val info = resolved.copy(
                 code = cardCode,
                 cardCode = cardCode,
@@ -872,12 +882,16 @@ class MainActivity : AppCompatActivity() {
                 phoneMasked = profile.phoneMasked ?: label,
                 identifiedBy = "PHONE",
                 kind = resolved.kind ?: "code",
+                phoneUserId = identity?.userId,
+                phoneSuffix = identity?.suffix,
             )
             // Новый гость не наследует выбор льготы предыдущего.
             CheckoutChoice.clearCard(this)
             benefitGuard.onCardCleared()
             pendingCashbackSheet = false
             reservationRefreshing = false
+            pendingReserveCb = null
+            lastMissingPhoneIdentity = null
             cardEpoch++
             CardSession.set(this, info)
             lastCardCode = cardCode
@@ -889,7 +903,8 @@ class MainActivity : AppCompatActivity() {
                 TAG,
                 "phone_card_applied card=${info.cardCode} canRedeem=${if (info.canRedeem) 1 else 0} " +
                     "reserved=${info.reservationId != null} vouchers=${info.vouchers.size} " +
-                    "cashback=${info.cashbackKopecks}",
+                    "cashback=${info.cashbackKopecks} userId=${identity?.userId ?: 0} " +
+                    "renew=${if (identity != null) 1 else 0}",
             )
             screen = Screen.ORDER
             safeRender()
@@ -897,7 +912,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         /** Телефонный/4-значный клиент: сразу привязываем карту и открываем выбор льготы. */
-        fun bindProfile(profile: CustomersApi.Profile, label: String, resolve: () -> CardInfo?) {
+        fun bindProfile(profile: CustomersApi.Profile, label: String, phone: String?, resolve: () -> CardInfo?) {
             if (busy) return
             busy = true
             result.removeAllViews()
@@ -917,7 +932,7 @@ class MainActivity : AppCompatActivity() {
                         )
                         return@runOnUiThread
                     }
-                    applyCard(profile, resolved, label) { info ->
+                    applyCard(profile, resolved, label, phone) { info ->
                         dialog.dismiss()
                         handler.post { openAfterIdentify(info, autoClient = false, preferBonus = false) }
                     }
@@ -989,7 +1004,7 @@ class MainActivity : AppCompatActivity() {
                             )
                             return@runOnUiThread
                         }
-                        applyCard(profile, resolved, label, after)
+                        applyCard(profile, resolved, label, after = after)
                     }
                 }
             }
@@ -1012,9 +1027,6 @@ class MainActivity : AppCompatActivity() {
 
         /** Номер не найден: регистрация только по явному действию и с согласием. */
         fun renderCreate(digits: String) {
-            phoneBindFull = digits
-            phoneBindSuffix = null
-            phoneBindUserId = null
             result.removeAllViews()
             result.addView(banner("Номер не найден. Проверьте согласие и создайте карту.", Kind.INFO, 11f))
             result.addView(btn("Создать карту", "primary") {
@@ -1040,7 +1052,7 @@ class MainActivity : AppCompatActivity() {
                             !created.ok -> showError(profileError(created))
                             created.cardCode.isNullOrBlank() ->
                                 showError("Сервер не вернул номер карты. Карта не выдана.")
-                            else -> bindProfile(created, PhoneUtil.masked(digits)) {
+                            else -> bindProfile(created, PhoneUtil.masked(digits), digits) {
                                 LoyaltyApi.resolveByPhone(digits)
                             }
                         }
@@ -1052,9 +1064,6 @@ class MainActivity : AppCompatActivity() {
         /** Выбор клиента: сервер ещё раз проверяет суффикс и делает телефонный resolve. */
         fun selectAndBind(suffix: String, match: CustomersApi.SuffixMatch) {
             if (busy) return
-            phoneBindSuffix = suffix
-            phoneBindUserId = match.userId
-            phoneBindFull = null
             busy = true
             result.removeAllViews()
             result.addView(banner("Проверяем карту…", Kind.INFO, 11f))
@@ -1074,7 +1083,7 @@ class MainActivity : AppCompatActivity() {
                         return@runOnUiThread
                     }
                     val label = selected.profile.phoneMasked ?: match.phoneHint ?: "•••• $suffix"
-                    applyCard(selected.profile, selected.loyalty, label) { info ->
+                    applyCard(selected.profile, selected.loyalty, label, phone = null, suffixIt = suffix) { info ->
                         dialog.dismiss()
                         handler.post { openAfterIdentify(info, autoClient = false, preferBonus = false) }
                     }
@@ -1172,9 +1181,6 @@ class MainActivity : AppCompatActivity() {
                 return
             }
             busy = true
-            phoneBindFull = digits
-            phoneBindSuffix = null
-            phoneBindUserId = null
             result.removeAllViews()
             result.addView(banner("Ищем карту…", Kind.INFO, 11f))
             thread(name = "phone-card-lookup") {
@@ -1189,7 +1195,7 @@ class MainActivity : AppCompatActivity() {
                     if (isFinishing || isDestroyed) return@runOnUiThread
                     when {
                         !found.ok -> showError(profileError(found))
-                        found.found -> bindProfile(found, PhoneUtil.masked(digits)) {
+                        found.found -> bindProfile(found, PhoneUtil.masked(digits), digits) {
                             LoyaltyApi.resolveByPhone(digits)
                         }
                         else -> renderCreate(digits)
@@ -1434,9 +1440,8 @@ class MainActivity : AppCompatActivity() {
                         CheckoutChoice.clearCard(this)
                         benefitGuard.onCardCleared()
                     }
-                    phoneBindSuffix = null
-                    phoneBindUserId = null
-                    phoneBindFull = null
+                    pendingReserveCb = null
+                    lastMissingPhoneIdentity = null
                     pendingCashbackSheet = false
                     cardEpoch++
                     CardSession.set(this, info)
@@ -3334,11 +3339,10 @@ class MainActivity : AppCompatActivity() {
         CheckoutChoice.clearCard(this)
         lastCardCode = null
         lastCardLabel = null
-        phoneBindSuffix = null
-        phoneBindUserId = null
-        phoneBindFull = null
         pendingCashbackSheet = false
         reservationRefreshing = false
+        pendingReserveCb = null
+        lastMissingPhoneIdentity = null
         benefitGuard.onCardCleared()
     }
 
@@ -4872,15 +4876,10 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    /** Повторная идентификация тем же способом: 4 цифры, телефон или QR-токен. */
-    private fun fetchFreshCard(
-        card: CardInfo,
-        suffix: String? = phoneBindSuffix,
-        userId: Int? = phoneBindUserId,
-        full: String? = phoneBindFull,
-    ): CardInfo? {
-        if (suffix != null && userId != null) {
-            val picked = CustomersApi.selectSuffix(suffix, userId)
+    /** Повторная идентификация тем же способом: телефонная идентичность из сессии или QR-токен. */
+    private fun fetchFreshCard(card: CardInfo): CardInfo? {
+        PhoneRenewal.credential(card)?.let { id ->
+            val picked = CustomersApi.selectSuffix(id.suffix, id.userId)
             val selected = picked.selected ?: return null
             val p = selected.profile
             val l = selected.loyalty
@@ -4895,14 +4894,17 @@ class MainActivity : AppCompatActivity() {
                 phoneMasked = p.phoneMasked ?: card.phoneMasked,
                 identifiedBy = "PHONE",
                 kind = l.kind ?: "code",
+                phoneUserId = id.userId,
+                phoneSuffix = id.suffix,
             )
         }
-        if (full != null) {
-            val r = LoyaltyApi.resolveByPhone(full)
-            return if (r.code.isNotEmpty()) r.copy(
-                phoneMasked = r.phoneMasked ?: card.phoneMasked,
-                identifiedBy = "PHONE",
-            ) else null
+        if (CardSession.isPhoneCard(card)) {
+            // Старая сессия PHONE без идентичности: продлить нельзя, но и молчать нельзя.
+            if (lastMissingPhoneIdentity != card.code) {
+                lastMissingPhoneIdentity = card.code
+                Log.w(TAG, "phone_identity_missing card=${card.cardCode}")
+            }
+            return null
         }
         if (CardSession.effectiveKind(card) == "token" && card.code.isNotBlank()) {
             val r = LoyaltyApi.resolve(card.code)
@@ -4912,29 +4914,28 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun ensureReservation(card: CardInfo, onReady: (CardInfo?, Boolean) -> Unit) {
-        if (reservationRefreshing) return
+        if (reservationRefreshing) {
+            pendingReserveCb = onReady
+            return
+        }
         reservationRefreshing = true
         val epoch = cardEpoch
-        val suffix = phoneBindSuffix
-        val userId = phoneBindUserId
-        val full = phoneBindFull
         thread(name = "reserve-refresh") {
             val fresh = try {
-                fetchFreshCard(card, suffix, userId, full)
+                fetchFreshCard(card)
             } catch (t: Throwable) {
                 Log.w(TAG, "reserve_refresh_failed", t)
                 null
             }
             runOnUiThread {
                 reservationRefreshing = false
+                val cb = pendingReserveCb
+                pendingReserveCb = null
                 if (isFinishing || isDestroyed) return@runOnUiThread
                 if (epoch != cardEpoch) return@runOnUiThread
-                if (fresh != null) {
-                    CardSession.set(this, fresh)
-                    onReady(fresh, true)
-                } else {
-                    onReady(null, false)
-                }
+                if (fresh != null) CardSession.set(this, fresh)
+                onReady(fresh, fresh != null)
+                cb?.invoke(fresh, fresh != null)
             }
         }
     }
@@ -4978,15 +4979,20 @@ class MainActivity : AppCompatActivity() {
         notice = "Резерв истёк — обновляем карту…"
         noticeKind = Kind.INFO
         ensureReservation(card) { fresh, ok ->
-            if (!ok || fresh == null) {
-                saveChoice(false, false, 0L, null)
-                notice = "Резерв истёк — выберите льготу заново"
-                noticeKind = Kind.WARN
-            } else {
-                val still = ClientOffers.of(fresh, nowSec()).vouchers.any { it.id == choice.voucherId }
-                if (!still) {
+            val offered = fresh != null && ClientOffers.of(fresh, nowSec()).vouchers.any { it.id == choice.voucherId }
+            when (VoucherRenewalPolicy.decide(ok, offered)) {
+                VoucherRenewalPolicy.Decision.DROP -> {
                     saveChoice(false, false, 0L, null)
                     notice = "Сертификат больше недоступен — выберите льготу заново"
+                    noticeKind = Kind.WARN
+                }
+                VoucherRenewalPolicy.Decision.KEEP -> if (!ok) {
+                    // Сбой сети/сервера не стирает выбор: чек не уходит, кассир повторит попытку.
+                    notice = if (CardSession.isPhoneCard(card) && PhoneRenewal.credential(card) == null) {
+                        "Не удалось продлить карту — повторите поиск клиента"
+                    } else {
+                        "Нет связи — резерв не продлён. Повторите попытку"
+                    }
                     noticeKind = Kind.WARN
                 } else {
                     notice = "Резерв продлён"
@@ -5339,12 +5345,19 @@ class MainActivity : AppCompatActivity() {
             safeRender()
             ensureReservation(card) { fresh, ok ->
                 if (!ok || fresh == null) {
-                    if (choice.voucherId != null) saveChoice(false, false, 0L, null)
-                    notice = "Резерв истёк — повторите поиск клиента"
+                    // Выбор не стираем: при повторном «В чек» продление снова запустится.
+                    notice = if (CardSession.isPhoneCard(card) && PhoneRenewal.credential(card) == null) {
+                        "Не удалось продлить карту — повторите поиск клиента"
+                    } else {
+                        "Резерв не продлён — нет связи с сервером. Повторите."
+                    }
                     noticeKind = Kind.WARN
                     safeRender()
                 } else if (choice.voucherId != null &&
-                    ClientOffers.of(fresh, nowSec()).vouchers.none { it.id == choice.voucherId }
+                    VoucherRenewalPolicy.decide(
+                        true,
+                        ClientOffers.of(fresh, nowSec()).vouchers.any { it.id == choice.voucherId },
+                    ) == VoucherRenewalPolicy.Decision.DROP
                 ) {
                     saveChoice(false, false, 0L, null)
                     notice = "Сертификат больше недоступен — выберите льготу заново"
@@ -5779,15 +5792,12 @@ class MainActivity : AppCompatActivity() {
         val epoch = cardEpoch
         cardRefreshing = true
         val phone = CardSession.isPhoneCard(current)
-        val suffix = phoneBindSuffix
-        val userId = phoneBindUserId
-        val full = phoneBindFull
         thread(name = "card-refresh") {
             val result = try {
                 if (phone) {
                     // Телефонную карту обновляем только телефонным resolve: числовой cardCode
                     // не создаёт резерв и стёр бы активные сертификаты/резерв.
-                    val fresh = fetchFreshCard(current, suffix, userId, full)
+                    val fresh = fetchFreshCard(current)
                     if (fresh != null) {
                         RefreshResult(RefreshOutcome.UPDATED, fresh)
                     } else {

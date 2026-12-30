@@ -42,7 +42,17 @@ class PhoneCertificateFlowTest {
             phoneMasked = p.phoneMasked,
             identifiedBy = "PHONE",
             kind = l.kind ?: "code",
+            phoneUserId = p.userId,
+            phoneSuffix = "1234",
         )
+    }
+
+    @Test
+    fun `phone selection keeps renewal identity for activity recreation`() {
+        val selected = CustomersApi.parseSelect(response).selected!!
+        assertEquals(7, selected.profile.userId)
+        val card = phoneCard()
+        assertEquals(PhoneIdentity("1234", 7), PhoneRenewal.credential(card))
     }
 
     @Test

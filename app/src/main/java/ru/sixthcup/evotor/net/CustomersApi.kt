@@ -59,6 +59,8 @@ object CustomersApi {
         val created: Boolean = false,
         val httpStatus: Int = 0,
         val error: String? = null,
+        /** id гостя; сервер отдаёт его в CustomerView (lookup/register/suffix/select). */
+        val userId: Int? = null,
     ) {
         val ok: Boolean get() = error == null
     }
@@ -213,6 +215,7 @@ object CustomersApi {
             phoneMasked = PhoneUtil.masked(str("phoneMasked", "phone_masked", "phone").orEmpty()).ifEmpty { null },
             created = o.optBoolean("created", false),
             httpStatus = status,
+            userId = int("userId", "user_id")?.takeIf { it > 0 },
         )
     }
 

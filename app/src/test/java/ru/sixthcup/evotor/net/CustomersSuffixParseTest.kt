@@ -61,6 +61,7 @@ class CustomersSuffixParseTest {
         assertNotNull(r.selected)
         val selected = r.selected!!
         assertTrue(selected.profile.found)
+        assertEquals(7, selected.profile.userId)
         assertEquals("123456789", selected.profile.cardCode)
         assertEquals("code", selected.loyalty.kind)
         assertEquals("PHONE", selected.loyalty.identifiedBy)

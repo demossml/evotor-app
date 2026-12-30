@@ -73,6 +73,33 @@ class CardRefreshTest {
     }
 
     @Test
+    fun `phone refresh keeps identity`() {
+        val current = card().copy(
+            identifiedBy = "PHONE", phoneUserId = 7, phoneSuffix = "1234",
+        )
+        val fetched = card(paidCups = 4).copy(
+            identifiedBy = "PHONE", phoneUserId = 7, phoneSuffix = "1234",
+        )
+        val r = CardRefresh.apply(current, fetched)
+        assertEquals(RefreshOutcome.UPDATED, r.outcome)
+        assertEquals(7, r.info?.phoneUserId)
+        assertEquals("1234", r.info?.phoneSuffix)
+        assertEquals("PHONE", r.info?.identifiedBy)
+    }
+
+    @Test
+    fun `phone refresh preserves identity when fetched card lacks it`() {
+        val current = card().copy(
+            identifiedBy = "PHONE", phoneUserId = 7, phoneSuffix = "1234",
+        )
+        val fetched = card(paidCups = 4).copy(identifiedBy = "PHONE")
+        val r = CardRefresh.apply(current, fetched)
+        assertEquals(RefreshOutcome.UPDATED, r.outcome)
+        assertEquals(7, r.info?.phoneUserId)
+        assertEquals("1234", r.info?.phoneSuffix)
+    }
+
+    @Test
     fun `manual code response never wipes phone reservation and vouchers`() {
         val voucher = ResolveVoucher(12, "Скидка 15%", "percent", 15)
         val current = card(paidCups = 3, reservationId = "R-phone").copy(

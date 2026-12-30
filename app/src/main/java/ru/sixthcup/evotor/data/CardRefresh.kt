@@ -49,6 +49,8 @@ object CardRefresh {
                 phoneMasked = fetched.phoneMasked ?: current.phoneMasked,
                 effectiveEarnPercent = fetched.effectiveEarnPercent ?: current.effectiveEarnPercent,
                 identifiedBy = if (current.identifiedBy == "PHONE") "PHONE" else fetched.identifiedBy,
+                phoneUserId = fetched.phoneUserId ?: current.phoneUserId.takeIf { current.identifiedBy == "PHONE" },
+                phoneSuffix = fetched.phoneSuffix ?: current.phoneSuffix.takeIf { current.identifiedBy == "PHONE" },
             ),
         )
         // Сервер явно отказал (карта удалена/заблокирована) — держать её на чеке нельзя.

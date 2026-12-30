@@ -45,6 +45,9 @@ data class CardInfo(
     val freeUsed: Int? = null,
     /** Ваучеры гостя из resolve. Пусто — backend ещё не отдаёт поле, касса работает как раньше. */
     val vouchers: List<ResolveVoucher> = emptyList(),
+    /** Телефонная идентичность для продления резерва; null у QR/CODE и старых сессий. */
+    val phoneUserId: Int? = null,
+    val phoneSuffix: String? = null,
 )
 
 object CardSession {
@@ -56,21 +59,7 @@ object CardSession {
     private const val TTL_MS = 10 * 60 * 1000L
 
     fun set(ctx: Context, info: CardInfo) {
-        val o = JSONObject()
-            .put("code", info.code).put("cardCode", info.cardCode).put("paidCups", info.paidCups)
-            .put("cupsForFree", info.cupsForFree).put("freeAvailable", info.freeAvailable)
-            .put("cb", info.cashbackKopecks).put("res", info.reservationId ?: JSONObject.NULL)
-            .put("resExp", info.reservationExpiresAt).put("status", info.freeStatus)
-            .put("canRedeem", info.canRedeem).put("kind", info.kind ?: JSONObject.NULL)
-            .put("balance", info.balanceKopecks)
-            .put("earnPercent", info.effectiveEarnPercent ?: JSONObject.NULL)
-            .put("phoneMasked", info.phoneMasked ?: JSONObject.NULL)
-            .put("identifiedBy", info.identifiedBy)
-            .put("note", info.note ?: JSONObject.NULL)
-            .put("seq", info.seq ?: JSONObject.NULL)
-            .put("paidTotal", info.paidTotal ?: JSONObject.NULL)
-            .put("freeUsed", info.freeUsed ?: JSONObject.NULL)
-            .put("vouchers", VoucherJson.toJson(info.vouchers))
+        val o = CardInfoJson.encode(info)
         ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit()
             .putString(KEY, o.toString()).putLong(KEY_AT, System.currentTimeMillis()).commit()
     }
@@ -85,29 +74,9 @@ object CardSession {
             }
         }
         return try {
-            val o = JSONObject(s)
-            val cb = o.optLong("cb")
-            CardInfo(
-                code = o.getString("code"), cardCode = o.optString("cardCode"), paidCups = o.optInt("paidCups"),
-                cupsForFree = o.optInt("cupsForFree", 5), freeAvailable = o.optInt("freeAvailable"),
-                cashbackKopecks = cb,
-                balanceKopecks = if (o.has("balance") && !o.isNull("balance")) o.optLong("balance", cb) else cb,
-                reservationId = if (o.isNull("res")) null else o.getString("res"),
-                reservationExpiresAt = o.optLong("resExp"), freeStatus = o.optString("status", "NONE"),
-                // Старый кэш без поля: безопасный default false, до повторного resolve.
-                canRedeem = o.optBoolean("canRedeem", false),
-                kind = if (o.isNull("kind")) null else o.optString("kind").takeIf { it == "token" || it == "code" },
-                identifiedBy = o.optString("identifiedBy").ifBlank {
-                    if (o.optString("kind") == "token" || o.optString("code").contains('.')) "QR" else "CODE"
-                },
-                effectiveEarnPercent = if (o.has("earnPercent") && !o.isNull("earnPercent")) o.optInt("earnPercent") else null,
-                phoneMasked = if (o.isNull("phoneMasked")) null else o.optString("phoneMasked").takeIf { it.isNotBlank() },
-                note = if (o.isNull("note")) null else o.getString("note"),
-                seq = if (o.isNull("seq")) null else o.optInt("seq").takeIf { it > 0 },
-                paidTotal = if (!o.has("paidTotal") || o.isNull("paidTotal")) null else o.optInt("paidTotal"),
-                freeUsed = if (!o.has("freeUsed") || o.isNull("freeUsed")) null else o.optInt("freeUsed"),
-                vouchers = VoucherJson.parse(o.optJSONArray("vouchers")),
-            )
+            val decoded = CardInfoJson.decode(JSONObject(s))
+            if (decoded == null) clear(ctx)
+            decoded
         } catch (_: Throwable) { clear(ctx); null }
     }
 

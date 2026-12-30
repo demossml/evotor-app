@@ -13,7 +13,7 @@ class CustomersApiTest {
         val p = CustomersApi.parse(
             """{"ok":true,"found":true,"cardCode":"0007","cardId":"c-1","balanceKopecks":1250,
                 "effectiveEarnPercent":5,"earnSource":"base","phoneMasked":"+7 ••• ••• 45 67",
-                "created":false}""",
+                "created":false,"userId":7}""",
         )
         assertTrue(p.ok)
         assertTrue(p.found)
@@ -23,6 +23,7 @@ class CustomersApiTest {
         assertEquals(5, p.effectiveEarnPercent)
         assertEquals("base", p.earnSource)
         assertEquals("+7 ••• ••• 45 67", p.phoneMasked)
+        assertEquals(7, p.userId)
     }
 
     @Test
