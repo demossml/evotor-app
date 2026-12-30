@@ -110,9 +110,9 @@ object SellLauncher {
                 }
                 Log.i(
                     "SellLauncher",
-                    "fiscal_positions discount=${split.positionDiscountKopecks} gift=${split.giftApplied} " +
-                        "voucher=${split.voucherId ?: 0} cashback=${built.cashbackKopecks} " +
-                        "combo=${built.comboKopecks} floor=${split.floorApplied} lines=${fiscalLines.size}",
+                    "fiscal_positions discount=${built.appliedDiscountKopecks} gift=${built.giftKopecks > 0L} " +
+                        "voucher=${if (built.voucherKopecks > 0L) split.voucherId ?: 0 else 0} cashback=${built.cashbackKopecks} " +
+                        "combo=${built.comboKopecks} payable=${built.payableKopecks} lines=${fiscalLines.size}",
                 )
             }
             // Решение «какие строки корзины станут позициями и по какой цене» считает чистый
@@ -210,16 +210,17 @@ object SellLauncher {
                         ),
                         cashbackAllowed = CardSession.cashbackRedeemable(card, reservedBase),
                     )
-                    extrasFree = if (split.giftKopecks > 0L) 1 else 0
+                    extrasFree = if (built.giftKopecks > 0L) 1 else 0
                     // Фактическая скидка после пола 1 ₽; иначе backend спишет больше, чем ушло в чек.
                     extrasCb = built.cashbackKopecks
                     extrasHasOp = card.reservationId != null
                     // Ваучер уходит только если он реально даёт скидку (резерв есть, stackable соблюдён).
-                    extrasVoucher = if (split.voucherKopecks > 0L) voucher?.id ?: 0 else 0
+                    extrasVoucher = if (built.voucherKopecks > 0L) voucher?.id ?: 0 else 0
                 Log.i(
                     "SellLauncher",
                     "receipt_discount free=${extrasFree} cb=$extrasCb voucher=$extrasVoucher " +
-                        "voucherRub=${calc.voucher.toPlainString()} total=${calc.total.toPlainString()}",
+                        "voucherRub=${calc.voucher.toPlainString()} total=${calc.total.toPlainString()} " +
+                        "applied=${built.appliedDiscountKopecks} payable=${built.payableKopecks}",
                 )
                     DeviceLog.info(
                         "receipt_discount",
@@ -228,7 +229,9 @@ object SellLauncher {
                             .put("cb", extrasCb)
                             .put("voucher", extrasVoucher)
                             .put("voucherRub", calc.voucher.toPlainString())
-                            .put("total", calc.total.toPlainString()),
+                            .put("total", calc.total.toPlainString())
+                            .put("applied", built.appliedDiscountKopecks)
+                            .put("payable", built.payableKopecks),
                     )
                     SetExtra(
                         CardSession.extras(

@@ -117,32 +117,47 @@ object LoyaltyPreview {
         if (card == null || card.code.isEmpty()) {
             // Без карты остаётся только комбо — тоже через общий split.
             val bd = FiscalCalc.split(gross, eligible, null, choice, nowSec, comboRub = comboRub)
-            val payable = BigDecimal(DiscountCalc.kopecks(gross) - bd.totalDiscountKopecks)
-                .coerceAtLeast(BigDecimal.ZERO)
+            val grossKopecks = DiscountCalc.kopecks(gross)
+            val built = if (lines.isNotEmpty()) FiscalLines.buildWithApplied(lines, bd) else null
+            val appliedKopecks = if (built != null) {
+                (grossKopecks - FiscalLines.payableKopecks(built.lines)).coerceAtLeast(0L)
+            } else {
+                bd.totalDiscountKopecks
+            }
+            val payable = BigDecimal((grossKopecks - appliedKopecks).coerceAtLeast(0L))
                 .divide(BigDecimal(100), 2, RoundingMode.DOWN)
             return Benefits.NONE.copy(
-                total = BigDecimal(bd.totalDiscountKopecks).divide(BigDecimal(100), 2, RoundingMode.DOWN),
+                total = BigDecimal(appliedKopecks).divide(BigDecimal(100), 2, RoundingMode.DOWN),
                 payable = payable,
-                floorApplied = bd.floorApplied,
+                floorApplied = bd.floorApplied || (built != null && appliedKopecks < bd.totalDiscountKopecks),
             )
         }
         val voucher = choice.voucherId?.let { id -> card.vouchers.firstOrNull { it.id == id } }
         // Итог и части — из того же расклада, что уходит в позиции: цифры не разойдутся.
         val bd = FiscalCalc.split(gross, eligible, card, choice, nowSec, comboRub = comboRub)
-        val total = BigDecimal(bd.totalDiscountKopecks).divide(BigDecimal(100), 2, RoundingMode.DOWN)
-        val payable = BigDecimal(DiscountCalc.kopecks(gross) - bd.totalDiscountKopecks)
-            .coerceAtLeast(BigDecimal.ZERO)
+        val grossKopecks = DiscountCalc.kopecks(gross)
+        val built = if (lines.isNotEmpty()) FiscalLines.buildWithApplied(lines, bd) else null
+        val appliedKopecks = if (built != null) {
+            (grossKopecks - FiscalLines.payableKopecks(built.lines)).coerceAtLeast(0L)
+        } else {
+            bd.totalDiscountKopecks
+        }
+        val total = BigDecimal(appliedKopecks).divide(BigDecimal(100), 2, RoundingMode.DOWN)
+        val payable = BigDecimal((grossKopecks - appliedKopecks).coerceAtLeast(0L))
             .divide(BigDecimal(100), 2, RoundingMode.DOWN)
         fun rub(kopecks: Long): BigDecimal =
             BigDecimal(kopecks).divide(BigDecimal(100), 2, RoundingMode.DOWN)
+        val voucherKopecks = built?.voucherKopecks ?: bd.voucherKopecks
+        val giftKopecks = built?.giftKopecks ?: bd.giftKopecks
+        val cashbackKopecks = built?.cashbackKopecks ?: bd.cashbackKopecks
         return Benefits(
-            free = rub(bd.giftKopecks),
-            voucher = rub(bd.voucherKopecks),
-            cashback = rub(bd.cashbackKopecks),
+            free = rub(giftKopecks),
+            voucher = rub(voucherKopecks),
+            cashback = rub(cashbackKopecks),
             total = total,
             payable = payable,
-            voucherTitle = voucher?.title?.takeIf { bd.voucherKopecks > 0L },
-            floorApplied = bd.floorApplied,
+            voucherTitle = voucher?.title?.takeIf { voucherKopecks > 0L },
+            floorApplied = bd.floorApplied || (built != null && appliedKopecks < bd.totalDiscountKopecks),
         )
     }
 

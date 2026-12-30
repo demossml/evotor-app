@@ -109,6 +109,11 @@ class PhoneCertificateFlowTest {
         val split = FiscalCalc.split(line.priceRub, emptyList(), card, choice, 1_000)
         assertEquals(7200L, split.voucherKopecks)
         assertEquals(voucherId, split.voucherId)
+        val built = FiscalLines.buildWithApplied(listOf(line), split)
+        assertEquals(7200L, built.voucherKopecks)
+        assertEquals(7200L, built.appliedDiscountKopecks)
+        assertEquals(40800L, built.payableKopecks)
+        assertEquals(40800L, FiscalLines.payableKopecks(built.lines))
 
         val sc = CardSession.sc(card, freeApplied = false, cashbackKopecks = 0L, voucherId = voucherId)
         assertEquals(voucherId, sc.getInt("voucherId"))

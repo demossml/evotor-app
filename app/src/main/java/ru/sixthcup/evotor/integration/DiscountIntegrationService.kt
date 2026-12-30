@@ -13,6 +13,7 @@ import ru.sixthcup.evotor.data.CardSession
 import ru.sixthcup.evotor.data.CheckoutChoice
 import ru.sixthcup.evotor.data.Choice
 import ru.sixthcup.evotor.data.FiscalCalc
+import ru.sixthcup.evotor.data.FiscalLines
 import ru.sixthcup.evotor.data.Cart
 import ru.sixthcup.evotor.data.DiscountCalc
 import ru.sixthcup.evotor.data.DiscountFailure
@@ -106,8 +107,14 @@ class DiscountIntegrationService : IntegrationService() {
                     val comboRub = CheckoutChoice.comboRub(applicationContext)
                     val grossKopecks = DiscountCalc.kopecks(gross)
                     val split = FiscalCalc.split(gross, eligibleUnitPrices, info, choice, now, comboRub = comboRub)
+                    val cartLines = Cart.all()
+                    val built = if (cartLines.isNotEmpty()) FiscalLines.buildWithApplied(cartLines, split) else null
+                    val voucherKopecks = built?.voucherKopecks ?: split.voucherKopecks
+                    val appliedVoucherId = split.voucherId?.takeIf { voucherKopecks > 0L }
                     // Фактическая скидка после пола 1 ₽; cb в extras не должен превышать её.
-                    val cbKopecks = split.cashbackKopecks
+                    val cbKopecks = built?.cashbackKopecks ?: split.cashbackKopecks
+                    val appliedDiscountKopecks = built?.appliedDiscountKopecks ?: split.positionDiscountKopecks
+                    val actualPayableKopecks = built?.payableKopecks ?: (grossKopecks - split.positionDiscountKopecks)
                     logDiscount(
                         reserved = reserved,
                         freeChosen = freeChosen,
@@ -124,9 +131,10 @@ class DiscountIntegrationService : IntegrationService() {
                     }
                     Log.i(
                         "DiscountIntegration",
-                        "fiscal_discount gross=$grossKopecks discount=${split.positionDiscountKopecks} " +
-                            "net=${grossKopecks - split.positionDiscountKopecks} gift=$freeApplied " +
-                            "voucher=${split.voucherId ?: 0} cashback=$cbKopecks combo=${split.comboKopecks} " +
+                        "fiscal_discount gross=$grossKopecks discount=$appliedDiscountKopecks " +
+                            "net=$actualPayableKopecks gift=$freeApplied " +
+                            "voucher=${appliedVoucherId ?: 0} cashback=$cbKopecks combo=${built?.comboKopecks ?: split.comboKopecks} " +
+                            "applied=$appliedDiscountKopecks payable=$actualPayableKopecks " +
                             "on_positions=${split.positionDiscountKopecks} receiptPositions=${prices.size} " +
                             "receipt_discount=0 reason=already_on_positions",
                     )
@@ -134,12 +142,14 @@ class DiscountIntegrationService : IntegrationService() {
                         "fiscal_discount",
                         JSONObject()
                             .put("gross", grossKopecks)
-                            .put("discount", split.positionDiscountKopecks)
-                            .put("net", grossKopecks - split.positionDiscountKopecks)
+                            .put("discount", appliedDiscountKopecks)
+                            .put("net", actualPayableKopecks)
                             .put("gift", freeApplied)
-                            .put("voucher", split.voucherId ?: 0)
+                            .put("voucher", appliedVoucherId ?: 0)
                             .put("cashback", cbKopecks)
-                            .put("combo", split.comboKopecks)
+                            .put("combo", built?.comboKopecks ?: split.comboKopecks)
+                            .put("applied", appliedDiscountKopecks)
+                            .put("payable", actualPayableKopecks)
                             .put("receiptPositions", prices.size),
                     )
                     // extras уже записал SellLauncher; чековую скидку не возвращаем — иначе удвоение.

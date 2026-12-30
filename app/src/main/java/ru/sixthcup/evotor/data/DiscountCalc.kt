@@ -57,15 +57,15 @@ object DiscountCalc {
         reserved: Boolean = true,
         allowed: Boolean = true,
     ): BigDecimal {
-        if (voucher == null || !reserved || !allowed) return BigDecimal.ZERO
         val base = remaining.max(BigDecimal.ZERO)
         if (base.signum() == 0) return BigDecimal.ZERO
-        val raw = if (voucher.isPercent) {
-            base.multiply(BigDecimal(voucher.value)).divide(BigDecimal(100), 2, RoundingMode.DOWN)
-        } else {
-            BigDecimal(voucher.value).divide(BigDecimal(100), 2, RoundingMode.DOWN)
-        }
-        return raw.min(base).max(BigDecimal.ZERO).setScale(2, RoundingMode.DOWN)
+        val kopecks = PositionDiscountCalculator.voucherDiscountKopecks(
+            baseKopecks = kopecks(base),
+            voucher = voucher,
+            reserved = reserved,
+            allowed = allowed,
+        )
+        return BigDecimal(kopecks).divide(BigDecimal(100), 2, RoundingMode.DOWN)
     }
 
     fun compute(

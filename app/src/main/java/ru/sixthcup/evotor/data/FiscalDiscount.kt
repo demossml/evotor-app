@@ -168,10 +168,13 @@ object FiscalLines {
         val cashbackKopecks: Long,
         /** Сколько выгоды комбо реально легло в цену позиций. */
         val comboKopecks: Long,
-    )
-
-    private data class Unit(val lineIndex: Int, val priceKopecks: Long, val comboGroupId: String?) {
-        var discount: Long = 0L
+        val giftKopecks: Long = 0L,
+        val voucherKopecks: Long = 0L,
+        val orderBenefitKopecks: Long = 0L,
+    ) {
+        val appliedDiscountKopecks: Long
+            get() = giftKopecks + voucherKopecks + cashbackKopecks + comboKopecks + orderBenefitKopecks
+        val payableKopecks: Long get() = FiscalLines.payableKopecks(lines)
     }
 
     /**
@@ -197,46 +200,17 @@ object FiscalLines {
             )
         }
         if (split.positionDiscountKopecks <= 0L) return Built(plain, 0L, 0L)
-
-        // Единицы в копейках: скидка применяется к единицам, а не к строкам целиком.
-        val units = ArrayList<Unit>()
-        lines.forEachIndexed { idx, line ->
-            val qty = line.quantity.setScale(0, RoundingMode.DOWN).toInt().coerceAtLeast(1)
-            val priceKopecks = DiscountCalc.kopecks(line.priceRub)
-            repeat(qty) { units.add(Unit(idx, priceKopecks, line.comboGroupId)) }
-        }
-        if (units.isEmpty()) return Built(plain, 0L, 0L)
-
-        var giftApplied = 0L
-        if (split.giftApplied && split.giftKopecks > 0L) {
-            val giftIdx = giftUnitIndex(units.map { it.priceKopecks }, lines)
-            if (giftIdx != null) {
-                val unit = units[giftIdx]
-                val room = room(unit)
-                val take = minOf(split.giftKopecks, room)
-                unit.discount += take
-                giftApplied = take
-            }
-        }
-        // Ваучер и кэшбэк взаимоисключающие; порядок внутри — по строкам корзины.
-        val voucherApplied = allocateSequential(units, split.voucherKopecks)
-        val cashbackApplied = allocateSequential(units, split.cashbackKopecks)
-        val comboApplied = allocateCombo(units, split.comboKopecks)
-        val orderApplied = allocateSequential(units, split.orderBenefitKopecks)
-        // Страховка от расхождения округления/пола: остаток — по порядку.
-        val accounted = giftApplied + voucherApplied + cashbackApplied + comboApplied + orderApplied
-        val leftover = (split.positionDiscountKopecks - accounted).coerceAtLeast(0L)
-        if (leftover > 0L) allocateSequential(units, leftover)
-
+        val applied = PositionDiscountCalculator.apply(lines, split)
+        val unitsByLine = applied.units.groupBy { it.lineIndex }
         val out = ArrayList<FiscalLine>(plain.size + 2)
         lines.forEachIndexed { idx, _ ->
-            val lineUnits = units.filter { it.lineIndex == idx }
-            val full = lineUnits.filter { it.discount == 0L }.size
+            val lineUnits = unitsByLine[idx].orEmpty()
+            val full = lineUnits.count { it.discountKopecks == 0L }
             if (full > 0) {
                 out.add(plain[idx].copy(quantity = BigDecimal(full)))
             }
-            lineUnits.filter { it.discount > 0L }.forEach { u ->
-                val discounted = u.priceKopecks - u.discount
+            lineUnits.filter { it.discountKopecks > 0L }.forEach { u ->
+                val discounted = u.finalPriceKopecks
                 out.add(
                     plain[idx].copy(
                         quantity = BigDecimal.ONE,
@@ -245,71 +219,17 @@ object FiscalLines {
                 )
             }
         }
-        return Built(out, cashbackApplied, comboApplied)
+        return Built(
+            lines = out,
+            cashbackKopecks = applied.cashbackKopecks,
+            comboKopecks = applied.comboKopecks,
+            giftKopecks = applied.giftKopecks,
+            voucherKopecks = applied.voucherKopecks,
+            orderBenefitKopecks = applied.orderBenefitKopecks,
+        )
     }
 
     /** Сумма к оплате по позициям, копейки. Должна совпадать с тем, что покажет касса. */
     fun payableKopecks(list: List<FiscalLine>): Long =
         list.fold(0L) { acc, l -> acc + DiscountCalc.kopecks(l.total()) }
-
-    private fun room(unit: Unit): Long =
-        (unit.priceKopecks - unit.discount - DiscountCalc.GIFT_FISCAL_MIN_KOPECKS).coerceAtLeast(0L)
-
-    private fun allocateSequential(units: List<Unit>, amount: Long): Long {
-        if (amount <= 0L) return 0L
-        var remaining = amount
-        for (unit in units) {
-            if (remaining <= 0L) break
-            val take = minOf(room(unit), remaining)
-            if (take <= 0L) continue
-            unit.discount += take
-            remaining -= take
-        }
-        return amount - remaining
-    }
-
-    /**
-     * Комбо: пропорционально ценам единиц одной группы, с добором остатка.
-     * Если комбо-строк в чеке нет (старые данные) — обычный порядок.
-     */
-    private fun allocateCombo(units: List<Unit>, amount: Long): Long {
-        if (amount <= 0L) return 0L
-        val comboUnits = units.filter { it.comboGroupId != null }
-        val targets = comboUnits.ifEmpty { units }
-        var remaining = amount
-        val weight = targets.sumOf { it.priceKopecks.toLong() }
-        if (weight > 0L) {
-            targets.forEachIndexed { index, unit ->
-                if (remaining <= 0L) return@forEachIndexed
-                val share = if (index == targets.lastIndex) remaining else amount * unit.priceKopecks / weight
-                val take = minOf(room(unit), share.coerceAtLeast(0L), remaining)
-                if (take <= 0L) return@forEachIndexed
-                unit.discount += take
-                remaining -= take
-            }
-        }
-        if (remaining > 0L) remaining -= allocateSequential(targets, remaining)
-        if (remaining > 0L) remaining -= allocateSequential(units, remaining)
-        return amount - remaining
-    }
-
-    private fun giftUnitIndex(prices: List<Long>, lines: List<CartLine>): Int? {
-        // Самая дешёвая единица среди подарочных позиций (не добавки).
-        var best: Int? = null
-        var bestPrice = Long.MAX_VALUE
-        var offset = 0
-        lines.forEach { line ->
-            val qty = line.quantity.setScale(0, RoundingMode.DOWN).toInt().coerceAtLeast(1)
-            if (line.freeEligible && line.optionId == null) {
-                for (k in 0 until qty) {
-                    val i = offset + k
-                    if (i < prices.size && prices[i] < bestPrice) {
-                        bestPrice = prices[i]; best = i
-                    }
-                }
-            }
-            offset += qty
-        }
-        return best
-    }
 }

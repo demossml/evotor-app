@@ -57,6 +57,9 @@ import ru.sixthcup.evotor.data.CardReplaceRule
 import ru.sixthcup.evotor.data.ClientOffers
 import ru.sixthcup.evotor.data.Choice
 import ru.sixthcup.evotor.data.LoyaltyPreview
+import ru.sixthcup.evotor.data.AppliedPricing
+import ru.sixthcup.evotor.data.FiscalCalc
+import ru.sixthcup.evotor.data.PositionDiscountCalculator
 import ru.sixthcup.evotor.data.ResolveVoucher
 import ru.sixthcup.evotor.data.VoucherCalc
 import ru.sixthcup.evotor.data.CardRefresh
@@ -3332,6 +3335,22 @@ class MainActivity : AppCompatActivity() {
         comboDiscountRub(),
     )
 
+    /** Фактическая раскладка скидки по позициям — один источник для UI, логов и чека. */
+    private fun currentAppliedPricing(): AppliedPricing? {
+        val lines = Cart.all()
+        if (lines.isEmpty()) return null
+        val split = FiscalCalc.split(
+            Cart.gross(), Cart.giftEligibleLines().map { it.priceRub },
+            CardSession.get(this), currentChoice(), nowSec(),
+            orderBenefitRub = activeOrderBenefit()?.amountRub ?: BigDecimal.ZERO,
+            comboRub = comboDiscountRub(),
+        )
+        return PositionDiscountCalculator.apply(lines, split)
+    }
+
+    private fun rubKopecks(kopecks: Long): String =
+        rub(BigDecimal(kopecks).divide(BigDecimal(100), 2, RoundingMode.DOWN))
+
     /** Льгота предзаказа действует, пока её состав реально лежит в корзине. */
     private fun activeOrderBenefit(): OrderBenefit? {
         val id = PreorderPullSession.orderId() ?: return null
@@ -3384,6 +3403,7 @@ class MainActivity : AppCompatActivity() {
         CheckoutChoice.save(this, free, cashback, kopecks, voucherId)
         adapter?.notifyDataSetChanged()
         updateBar()
+        val applied = currentAppliedPricing()
         DeviceLog.info(
             "choice_saved",
             JSONObject()
@@ -3392,7 +3412,10 @@ class MainActivity : AppCompatActivity() {
                 .put("kopecks", kopecks)
                 .put("voucher", voucherId ?: 0)
                 .put("gross", Cart.gross().toPlainString())
-                .put("payable", cartTotalRub().toPlainString()),
+                .put("payable", cartTotalRub().toPlainString())
+                .put("applied", applied?.appliedDiscountKopecks ?: 0L)
+                .put("voucherKopecks", applied?.voucherKopecks ?: 0L)
+                .put("payableKopecks", applied?.payableKopecks ?: 0L),
         )
         logPreviewState()
     }
@@ -3403,6 +3426,7 @@ class MainActivity : AppCompatActivity() {
         val choice = currentChoice()
         if (choice.voucherId == null && !choice.cashback && !choice.free) return
         val benefits = currentBenefits()
+        val pricing = currentAppliedPricing()
         DeviceLog.info(
             "preview_state",
             JSONObject()
@@ -3413,7 +3437,14 @@ class MainActivity : AppCompatActivity() {
                 .put("gross", Cart.gross().toPlainString())
                 .put("voucherDiscount", benefits.voucher.toPlainString())
                 .put("cashback", choice.cashback)
-                .put("payable", benefits.payable.toPlainString()),
+                .put("payable", benefits.payable.toPlainString())
+                .put("applied", pricing?.appliedDiscountKopecks ?: 0L)
+                .put("voucherKopecks", pricing?.voucherKopecks ?: 0L)
+                .put("giftKopecks", pricing?.giftKopecks ?: 0L)
+                .put("cashbackKopecks", pricing?.cashbackKopecks ?: 0L)
+                .put("comboKopecks", pricing?.comboKopecks ?: 0L)
+                .put("payableKopecks", pricing?.payableKopecks ?: 0L)
+                .put("lineDiscounts", pricing?.lines?.joinToString(",") { "${it.lineIndex}:${it.discountKopecks}" } ?: ""),
         )
     }
 
@@ -4187,6 +4218,7 @@ class MainActivity : AppCompatActivity() {
             body.removeAllViews()
             body.post { Fonts.apply(body) }
             val lines = Cart.all()
+            val pricing = currentAppliedPricing()
             val n = cartLineCount(lines)
             countBadge.text = n.toString()
             countBadge.visibility = if (n > 0) View.VISIBLE else View.GONE
@@ -4242,11 +4274,11 @@ class MainActivity : AppCompatActivity() {
             }
 
             val renderedCombos = HashSet<String>()
-            lines.forEach { line ->
+            lines.forEachIndexed { lineIndex, line ->
                 val gid = line.comboGroupId
                 if (gid != null) {
                     if (renderedCombos.add(gid)) body.addView(buildComboCartCard(gid))
-                    return@forEach
+                    return@forEachIndexed
                 }
                 val key = line.cartKey.ifBlank { line.productUuid }
                 val row = LinearLayout(this).apply {
@@ -4301,11 +4333,42 @@ class MainActivity : AppCompatActivity() {
                     gravity = Gravity.CENTER_VERTICAL
                     setPadding(0, dp(7), 0, 0)
                 }
-                lineRow.addView(TextView(this).apply {
-                    text = rub(line.lineTotal())
-                    textSize = 12.5f
-                    setOnest(true)
-                    setTextColor(INK)
+                val linePrice = pricing?.lines?.getOrNull(lineIndex)
+                val lineDiscount = linePrice?.discountKopecks ?: 0L
+                lineRow.addView(LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    if (lineDiscount > 0L && linePrice != null) {
+                        addView(TextView(this@MainActivity).apply {
+                            text = rubKopecks(linePrice.payableTotalKopecks)
+                            textSize = 12.5f
+                            setOnest(true)
+                            setTextColor(INK)
+                        })
+                        addView(TextView(this@MainActivity).apply {
+                            text = rubKopecks(linePrice.originalTotalKopecks)
+                            textSize = 10f
+                            setOnest(true)
+                            setTextColor(UiKit.MUTED)
+                            paintFlags = paintFlags or android.graphics.Paint.STRIKE_THRU_TEXT_FLAG
+                            setPadding(dp(6), 0, 0, 0)
+                        })
+                        addView(TextView(this@MainActivity).apply {
+                            text = "−${rubKopecks(lineDiscount)}"
+                            textSize = 10f
+                            weight(Fonts.SEMIBOLD)
+                            setOnest(true)
+                            setTextColor(BRAND)
+                            setPadding(dp(6), 0, 0, 0)
+                        })
+                    } else {
+                        addView(TextView(this@MainActivity).apply {
+                            text = rub(line.lineTotal())
+                            textSize = 12.5f
+                            setOnest(true)
+                            setTextColor(INK)
+                        })
+                    }
                 }, LinearLayout.LayoutParams(0, WRAP, 1f))
                 val stepper = LinearLayout(this).apply {
                     orientation = LinearLayout.HORIZONTAL
